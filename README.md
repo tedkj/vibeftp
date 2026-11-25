@@ -35,8 +35,10 @@ PowerShell waits for it and captures the answer. `VibeFTP-cli.exe help` describe
 option, field and error code. It never opens a window or a dialog, never asks for administrator
 rights and never changes VibeFTP's settings or sites.
 
-It only reads, and only on sites you opened to it: each saved site has an **Agents** switch in
-the site manager (Off, Look, Change), and it is Off until you change it. A site that is off is
+It works only on sites you opened to it: each saved site has an **Agents** switch in the site
+manager (Off, Look, Change), and it is Off until you change it. Look lets it read; Change also
+lets it change the server the way the window does (below). The command line never sets that
+switch itself. A site that is off is
 refused before anything goes over the network. The command line connects only to sites VibeFTP
 saved, picked by their id or name; it never takes a host, a password or a key from the command
 line. The saved password stays in Windows Credential Manager and is read by VibeFTP's own engine,
@@ -51,6 +53,10 @@ and an unknown or changed one is refused (`needs_window`), never accepted.
 | `ls <site> [<folder>]` | One folder, as the server pane lists it |
 | `tree <site> <folder> [--since 24h] [--depth 16]` | Everything below a folder, never into a link, with what changed since a time |
 | `get <site> <path>... --to <folder> [--resume] [--max-bytes 10G]` | Downloads into a folder on this PC, never replacing a file that is there |
+| `plan put <site> <files or folders>... --to <remote folder> [--contents] [--if-exists skip\|overwrite]` | Plans an upload, folders made as needed; changes nothing |
+| `plan delete\|mkdir\|rename\|chmod <site> ...` | Plans a delete (folders with everything in them), new folders, a rename or move, permissions |
+| `apply <plan id>`, `undo <batch>`, `recover <batch> [--abandon]`, `history` | Carries a plan out once, takes a batch back, settles or gives up an interrupted one, lists the batches |
+| `site add\|edit\|remove ... [--password-stdin]` | The site manager's add, edit and remove; a password only from standard input |
 
 `get` writes only into an existing folder on this PC's own disks, through the folder's handle,
 one name at a time and never through a link; each file comes down into a temporary file and takes
@@ -59,7 +65,23 @@ that Windows would read as something else (a device, a stream, `desktop.ini`, a 
 skipped, never renamed. `--resume` goes on only with a part file its own record lists, proved to
 be that file and the same server file. A login the server turns down rests that site for 30
 minutes (or until you save it again), so a script in a loop cannot lock your address out. An FTP
-site in active mode is refused unless `--passive`. A plain-FTP site sends its saved password
+site in active mode is refused unless `--passive`.
+
+On a site you set to **Change** it does what the window does, FTP, FTPS and SFTP alike: upload
+files and whole folders (an existing file skipped or overwritten), delete, make folders, rename and
+move, set permissions. Each change is planned first (`plan ...` changes nothing), carried out once
+by `apply <plan id>` with the window's own steps, and written to the command line's own record
+before it happens, so `recover` can settle a batch that was interrupted. `undo <batch>` puts back
+what the window could: a new file goes, an overwritten file gets its old bytes back from the copy
+kept before the overwrite, a made folder goes while it is empty, a rename is renamed back; a delete
+is final. Like the window, it looks before it acts, so a file that appears on the server between
+that look and the change can be replaced or removed. On an SFTP server that offers
+`hardlink@openssh.com`, a new file never replaces anything. What it uploads is read from the very
+file `plan` saw (never through a link swapped in), VibeFTP's own folders are never uploaded, and
+`undo`/`recover` act only on a batch bound to the plan it applied; someone who can already write
+VibeFTP's own data folder as you can forge those files. `site add`/`edit`/`remove` work like the
+site manager; changing a site's server or user forgets its saved password, and a host key or
+certificate is still trusted only in the window. A plain-FTP site sends its saved password
 unencrypted, exactly as the window does for that site. An error never carries the server's own
 words (only a kind and a reply code), and VibeFTP masks a saved password in every log line and
 error text, in the window too, should a server repeat it back.

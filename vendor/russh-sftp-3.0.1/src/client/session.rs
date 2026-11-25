@@ -96,6 +96,13 @@ impl SftpSession {
         &self.session
     }
 
+    /// VibeWare patch (VibeFTP phase 2 writer): whether the server advertised
+    /// `hardlink@openssh.com` in its version reply, read without sending anything (a writer
+    /// decides from it whether it may give a file its name by a link, which never replaces).
+    pub fn supports_hardlink(&self) -> bool {
+        self.features.hardlink
+    }
+
     /// Closes the inner channel stream.
     pub async fn close(&self) -> SftpResult<()> {
         self.session.close_session()

@@ -1131,6 +1131,33 @@ impl Remote {
         }
     }
 
+    /// The command line's safe write (`SftpConn::can_link`): FTP never (it has no way to give a
+    /// file a name without possibly replacing another). The window never calls it.
+    pub fn can_link(&self) -> bool {
+        match self {
+            Remote::Ftp(_) => false,
+            Remote::Sftp(c) => c.can_link(),
+        }
+    }
+
+    /// The command line's upload of a new file under an exclusive create (`SftpConn::put_new`);
+    /// FTP: `NotSafe("no_safe_write")`, nothing sent. The window never calls it.
+    pub async fn put_new(&self, remote: &str, file: std::fs::File, size: u64, cancel: &AtomicBool, report: &(dyn Fn(u64) + Send + Sync)) -> Result<u64> {
+        match self {
+            Remote::Ftp(_) => Err(AppError::NotSafe("no_safe_write")),
+            Remote::Sftp(c) => c.put_new(remote, file, size, cancel, report).await,
+        }
+    }
+
+    /// The command line's naming step by a link that never replaces (`SftpConn::link`); FTP:
+    /// `NotSafe("no_safe_rename")`. The window never calls it.
+    pub async fn link(&self, old: &str, new: &str) -> Result<bool> {
+        match self {
+            Remote::Ftp(_) => Err(AppError::NotSafe("no_safe_rename")),
+            Remote::Sftp(c) => c.link(old, new).await,
+        }
+    }
+
     /// The command line's download of one file into `file`, a file it made itself by handle
     /// (`Dst::File`), from `offset` (its length now): the same reads, checks and length rule as
     /// `download_file`, with nothing opened or marked by name. `seen`: the server's file a resume
@@ -1216,6 +1243,14 @@ impl Remote {
         match self {
             Remote::Ftp(c) => c.upload_file(local, remote, offset, fresh, ctx).await,
             Remote::Sftp(c) => c.upload_file(local, remote, offset, fresh, ctx).await,
+        }
+    }
+
+    /// `upload_file` from a file the caller opened (the command line's held handle).
+    pub async fn upload_file_from(&self, file: std::fs::File, remote: &str, fresh: Fresh, ctx: &Ctx) -> Result<()> {
+        match self {
+            Remote::Ftp(c) => c.upload_file_from(file, remote, 0, fresh, ctx).await,
+            Remote::Sftp(c) => c.upload_file_from(file, remote, 0, fresh, ctx).await,
         }
     }
 

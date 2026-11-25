@@ -641,14 +641,20 @@ impl FtpConn {
     }
 
     pub async fn upload_file(&self, local: &Path, remote: &str, offset: u64, fresh: Fresh, ctx: &Ctx) -> Result<()> {
+        let file = std::fs::File::open(local)?;
+        self.upload_file_from(file, remote, offset, fresh, ctx).await
+    }
+
+    /// `upload_file` from a file the caller opened (the command line's held handle): the same
+    /// steps, from the look before STOR to the reply.
+    pub async fn upload_file_from(&self, file: std::fs::File, remote: &str, offset: u64, fresh: Fresh, ctx: &Ctx) -> Result<()> {
         let (dir, name) = split_remote(remote);
-        let local = local.to_path_buf();
         let key = remote.to_string();
         let full = remote.to_string();
         let (waiting, ctx) = (ctx, ctx.clone());
         self.with_ctx(waiting, move |i| {
             ctx.check()?;
-            let mut file = std::fs::File::open(&local)?;
+            let mut file = file;
             let meta = file.metadata().ok();
             let total = meta.as_ref().map(|m| m.len());
             *ctx.source.lock().unwrap() = meta.as_ref().map(|m| (m.len(), m.modified().map(millis).unwrap_or(0)));

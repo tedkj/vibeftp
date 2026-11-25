@@ -1050,6 +1050,18 @@ pub async fn remote_stat(state: &Core, session: String, path: String) -> Result<
     .await
 }
 
+/// What is at `path` ITSELF (SFTP: LSTAT first, so a link is reported as a link, never as what it
+/// points at; `Remote::listed`): the command line's writer, which refuses a remote folder reached
+/// through a link anywhere on its way. None when nothing is there. The window never calls it.
+pub async fn remote_lstat(state: &Core, session: String, path: String) -> Result<Option<Entry>> {
+    let s = state.session(&session)?;
+    s.browse(|r, _| {
+        let p = path.clone();
+        async move { r.listed(&p, &crate::protocol::Looks::default()).await }
+    })
+    .await
+}
+
 /// The command line's download of one server file into `file`, a file it made itself by handle
 /// inside a folder it holds (VibeFTP-cli.exe `get`): read on a link of the session's pool
 /// (`Remote::download_into`: the window's reads, checks and length rule; nothing opened, made or
@@ -1097,6 +1109,40 @@ pub async fn download_into(
     r
 }
 
+/// The command line's upload of one file from `file` (a handle it opened and proved) to `remote`,
+/// by the window's own steps (`Remote::upload_file_from`, the body of the window's upload):
+/// `fresh` = Listed for a name a listing showed free (SFTP creates exclusively, FTP looks right
+/// before STOR: a file that took the name since is `NameTaken`, never replaced), No for a replace
+/// the plan agreed to (SFTP truncates in place, FTP's STOR replaces). On a link of the session's
+/// pool; no conflict question (a question would end it), no retry. The window never calls it.
+pub async fn upload_from(state: &Core, session: String, remote: String, file: std::fs::File, fresh: crate::protocol::Fresh, cancel: Arc<AtomicBool>, report: crate::protocol::ReportFn) -> Result<()> {
+    let sess = state.session(&session)?;
+    let ctx = Ctx {
+        id: new_id("cli", state),
+        direction: "upload",
+        cancel,
+        report,
+        policy: Arc::new(Mutex::new(Policy::Skip)),
+        ask: Arc::new(|_| Box::pin(async { Decision { action: Action::Cancel, all: false } })),
+        conflict_seq: Arc::new(AtomicU32::new(0)),
+        done: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        inflight: Arc::new(Mutex::new(None)),
+        skipped: Arc::new(Mutex::new(Vec::new())),
+        source: Arc::new(Mutex::new(None)),
+        answers: Arc::new(Mutex::new(HashMap::new())),
+        created: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        walked: Arc::new(Tally::default()),
+        host_url: String::new(),
+        part: Default::default(),
+    };
+    let lease = sess.lease().await?;
+    let r = lease.remote.upload_file_from(file, &remote, fresh, &ctx).await;
+    if lease.remote.is_dead() {
+        lease.mark_stale();
+    }
+    r
+}
+
 /// `remote_list` held to `budget` bytes of the listing's lines, names and paths together
 /// (`Remote::list_bounded`; past it `AppError::ListTooBig`): the command line's listings. The
 /// window never calls it.
@@ -1108,6 +1154,42 @@ pub async fn remote_list_bounded(state: &Core, session: String, path: String, bu
     }).await?;
     sort_entries(&mut entries);
     Ok(entries)
+}
+
+/// The command line's writer (VibeFTP-cli.exe phase 2; the window never calls these three):
+/// whether the session's server can give a file its name by a link that never replaces
+/// (`Remote::can_link`: SFTP that advertised `hardlink@openssh.com`), read from the handshake.
+pub async fn can_link(state: &Core, session: String) -> Result<bool> {
+    let s = state.session(&session)?;
+    s.browse(|r, _| async move { Ok(r.can_link()) }).await
+}
+
+/// The command line's upload of a new file `remote` under an exclusive create, from `file` (a
+/// handle the caller opened and proved): the bytes sent. No retry and no fallback: a dropped
+/// link is the caller's to settle by the live listing.
+pub async fn put_new(state: &Core, session: String, remote: String, file: std::fs::File, size: u64, cancel: Arc<AtomicBool>, report: crate::protocol::ReportFn) -> Result<u64> {
+    let sess = state.session(&session)?;
+    let lease = sess.lease().await?;
+    let each = move |done: u64| report("", done, None);
+    let r = lease.remote.put_new(&remote, file, size, &cancel, &each).await;
+    if lease.remote.is_dead() {
+        lease.mark_stale();
+    }
+    r
+}
+
+/// The command line's naming step: `new` made a second name of `old` by a link that never
+/// replaces (`Remote::link`). Sent once, on a lease, never retried: a retry after a dropped link
+/// would find `new` taken by the first attempt and answer no for a link that landed. A lost reply
+/// is the caller's to prove (a re-download's hash).
+pub async fn link_new(state: &Core, session: String, old: String, new: String) -> Result<bool> {
+    let sess = state.session(&session)?;
+    let lease = sess.lease().await?;
+    let r = lease.remote.link(&old, &new).await;
+    if lease.remote.is_dead() {
+        lease.mark_stale();
+    }
+    r
 }
 
 pub async fn remote_mkdir(state: &Core, session: String, path: String) -> Result<()> {

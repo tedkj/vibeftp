@@ -202,7 +202,7 @@ impl Info {
 
 /// A file's or folder's identity by its handle: volume serial and file id (FileIdInfo, else the
 /// older 64-bit index); None when the file system gives none.
-fn identity(h: HANDLE) -> Option<(u64, [u8; 16])> {
+pub(crate) fn identity(h: HANDLE) -> Option<(u64, [u8; 16])> {
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx};
     // SAFETY: plain data, filled by the calls; an open handle.
     unsafe {
@@ -304,7 +304,7 @@ fn delete_by(h: HANDLE) -> std::io::Result<()> {
 }
 
 /// Sixteen random hex digits from Windows' own generator: a part name nobody can foresee.
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
     let mut b = [0u8; 8];
     // SAFETY: a buffer of the length given; the system's generator, no algorithm handle.
@@ -412,7 +412,7 @@ fn mark_of_the_web(file: &std::fs::File, text: &str) -> std::io::Result<()> {
 }
 
 /// A file id as recorded: `<volume serial, 16 hex>:<file id, 32 hex>`.
-fn id_text(id: (u64, [u8; 16])) -> String {
+pub(crate) fn id_text(id: (u64, [u8; 16])) -> String {
     format!("{:016x}:{}", id.0, id.1.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 

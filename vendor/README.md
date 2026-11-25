@@ -8,7 +8,7 @@ packages) no longer see it: a RustSec advisory for it would not be reported for 
 | Crate | Tracks upstream | Why it is here |
 |---|---|---|
 | `i-slint-core` | 1.18.1 (crates.io), two hunks | the text repaint fix (below) |
-| `russh-sftp` | 3.0.1 (crates.io), one accessor | bounded folder listings (below) |
+| `russh-sftp` | 3.0.1 (crates.io), two accessors | bounded folder listings; the command line's safe write (below) |
 
 - **Every family supply audit and every dependency bump:** look each name up in the RustSec
   advisory database (`https://rustsec.org/packages/<name>.html`, or `crates/<name>/` in a
@@ -73,4 +73,11 @@ The raw session is private in 3.0.1 and opening a second SFTP channel for listin
 servers that allow one channel per connection, hence the accessor.
 
 Remove it (and the patch entry) once russh-sftp exposes the raw session or bounds `read_dir`.
+
+A second accessor, `SftpSession::supports_hardlink()` (2026-11-25, VibeFTP-cli.exe phase 2): the
+`hardlink` flag the session already parsed from the server's version reply, which 3.0.1 keeps
+`pub(crate)`. The command line gives an uploaded file its name only by `hardlink@openssh.com`
+(a link never replaces a file), and must know before it writes anything whether the server
+advertised it; calling `hardlink` to find out would send a request. Remove it once russh-sftp
+exposes its features.
 An upstream pull request for either is worth filing (not filed: nothing of VibeFTP is public yet).

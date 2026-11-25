@@ -109,9 +109,18 @@ const SITE: Arg = Arg {
     meaning: "A site VibeFTP saved: its id, or its name (any case, the whole name), as sites lists them. Never a host, port, user or password: the command line connects only to sites saved in VibeFTP, and only to those the person opened to agents.",
 };
 
+/// `--active` and the writers' `--passive`, read once by `prepare` for the commands that take them.
+pub(crate) static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static PASSIVE_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+const ACTIVE_OPT: Opt = Opt::flag(
+    "--active",
+    "For an FTP or FTPS site saved in active mode: connect in active mode, as the window does. The server then connects back to this PC, so the command line listens for that connection, and Windows Firewall may ask once whether VibeFTP-cli.exe may take connections.",
+);
+
 const PASSIVE: Opt = Opt::flag(
     "--passive",
-    "For an FTP or FTPS site saved in active mode: connect passively, for this command only. Active mode makes the server connect back to this PC, which would have Windows ask whether to let this program take connections; without --passive such a site is refused (active_mode).",
+    "For an FTP or FTPS site saved in active mode: connect passively, for this command only. Active mode makes the server connect back to this PC, which would have Windows ask whether to let this program take connections; without --passive or --active such a site is refused (active_mode).",
 );
 
 const MAX: Opt = Opt::value(
@@ -129,7 +138,7 @@ const SITES: Cmd = Cmd {
         core::limit(1, SITES_LIMIT_MAX, SITES_LIMIT, "How many sites are listed."),
     ],
     examples: &["sites", "sites --private"],
-    result: "summary, sites [ { id, name, protocol, host, port, agents (what the person allows scripts and agents: off, look or change; only look and change sites can be used, read-only in this version), usable (agents is not off), user_saved (a user name is saved), user (with --private), secret { saved, for } (a password or an SFTP key's passphrase is saved in Windows' Credential Manager: never the secret), key { set, passphrase_saved } (an SFTP key file is set: never its path), remote_folder (the folder the site opens in, empty for the last one visited), last_remote, local_folder and last_local (with --private), connections (the most links the site may open at once), ftp_mode (FTP and FTPS: passive or active), bookmarks [ { name, remote, local (with --private) } ], bookmarks_total, trust { kind, pinned, fingerprint } (the host key or certificate the window trusted: none for plain FTP) } ], sites_total, more, unreadable (entries of sites.json this VibeFTP cannot read: kept as they are, never listed), kept [ names of damaged files VibeFTP set aside ], folder (with --private: where VibeFTP keeps its sites), withheld.",
+    result: "summary, sites [ { id, name, protocol, host, port, agents (what the person allows scripts and agents: off, look or change; look sites can be read; change sites can also take new files when they are SFTP: plan put, apply), usable (agents is not off), user_saved (a user name is saved), user (with --private), secret { saved, for } (a password or an SFTP key's passphrase is saved in Windows' Credential Manager: never the secret), key { set, passphrase_saved } (an SFTP key file is set: never its path), remote_folder (the folder the site opens in, empty for the last one visited), last_remote, local_folder and last_local (with --private), connections (the most links the site may open at once), ftp_mode (FTP and FTPS: passive or active), bookmarks [ { name, remote, local (with --private) } ], bookmarks_total, trust { kind, pinned, fingerprint } (the host key or certificate the window trusted: none for plain FTP) } ], sites_total, more, unreadable (entries of sites.json this VibeFTP cannot read: kept as they are, never listed), kept [ names of damaged files VibeFTP set aside ], folder (with --private: where VibeFTP keeps its sites), withheld.",
     values: &[("agents", &AGENTS_LEVELS), ("protocol", &["sftp", "ftps", "ftp"]), ("for", &["password", "passphrase"]), ("kind", &["ssh", "tls", "none"]), ("ftp_mode", &["passive", "active"])],
     ..Cmd::EMPTY
 };
@@ -144,7 +153,7 @@ const TEST: Cmd = Cmd {
         PASSIVE,
     ],
     examples: &["test \"My site\"", "test site-1732540000000-4120-0 --log"],
-    result: "summary, site { id, name, protocol, host, port }, connected (true), start_folder (the folder the server put the login in: the server's text), connections (the most links the site may open), trust { kind (ssh, tls or none), pinned (the window trusted this server's key or certificate; false for an FTPS certificate a public authority vouches for), fingerprint (the pin: null when none), old_pin (an SSH pin saved without its key type by an older VibeFTP: the command line leaves it as it is, the window adds the type at its next connect) }, log [ lines ] (with --log; a server line is only its three-digit code until the login has succeeded), log_total, more, log_left_out (lines left out of the allowlist), withheld.",
+    result: "summary, site { id, name, protocol, host, port }, connected (true), start_folder (the folder the server put the login in: the server's text), connections (the most links the site may open), safe_writes (true: an SFTP server that offers hardlink@openssh.com, so plan put and apply could write new files to it; the Agents switch decides whether they may), trust { kind (ssh, tls or none), pinned (the window trusted this server's key or certificate; false for an FTPS certificate a public authority vouches for), fingerprint (the pin: null when none), old_pin (an SSH pin saved without its key type by an older VibeFTP: the command line leaves it as it is, the window adds the type at its next connect) }, log [ lines ] (with --log; a server line is only its three-digit code until the login has succeeded), log_total, more, log_left_out (lines left out of the allowlist), withheld.",
     values: &[("kind", &["ssh", "tls", "none"])],
     ..Cmd::EMPTY
 };
@@ -204,6 +213,119 @@ const GET: Cmd = Cmd {
     ..Cmd::EMPTY
 };
 
+
+// ---------- the writer (phase 2: new files on SFTP sites opened for change) ----------
+
+const PLAN: Cmd = Cmd {
+    name: "plan",
+    purpose: "Plan a change on a site the person opened for changes (Agents: Change), as the window would make it: changes nothing, saves a plan that apply carries out once. put uploads files and folders (folders made on the server as needed); delete removes files and folders (with everything in them); mkdir makes folders; rename renames or moves (a new path in another folder); chmod sets permissions. FTP, FTPS and SFTP alike.",
+    args: &[
+        Arg { name: "what", ty: Type::Words(&["put", "delete", "mkdir", "rename", "chmod"]), required: true, many: false, meaning: "The kind of change." },
+        SITE,
+        Arg { name: "paths", ty: Type::Text("path"), required: true, many: true, meaning: "put: files and folders on this PC (on its own disks; each file opened as itself, no link followed, its id, size and last write bound in the plan). delete, mkdir: paths on the server. rename: the path and its new path. chmod: the mode in octal (644), then paths on the server. Server paths are written from the root (/public_html/a.txt)." },
+    ],
+    options: &[
+        Opt::value("--to", Type::Text("remote folder"), Def::None, "put only, required: the folder on the server the files and folders go into, from the root (/public_html). It must be there; folders below it are made as needed."),
+        Opt::value("--if-exists", Type::Words(&["skip", "overwrite"]), Def::Text("skip"), "put: what to do with a file the server already has, as the window's question: skip it, or overwrite it (a copy of the old file is kept first, so undo can put it back)."),
+        Opt::flag("--contents", "put: a folder's contents go into --to, not the folder itself (the window's drop of a folder makes the folder)."),
+        Opt::flag("--replace", "rename: the new path may name an existing file, which is replaced (the window asks first; the plan binds that file as seen). A copy of it is kept first, so undo can put it back; a folder in the way, or a file larger than --max-bytes, cannot be kept and the row is refused (kept_copy_folder, kept_copy_too_big) unless --no-keep."),
+        Opt::flag("--no-keep", "rename --replace: replace without keeping a copy; the replaced file is then gone, and undo says so (replaced_gone)."),
+        Opt::value("--max-bytes", Type::Text("size"), Def::Text(crate::cli_put::PUT_MAX_BYTES), "put: the most bytes one plan uploads (K, M, G or T, 1024-based); held again on the bytes really sent."),
+        MAX,
+        PASSIVE,
+        ACTIVE_OPT,
+        core::limit(1, 100_000, 200, "How many rows are listed."),
+    ],
+    examples: &["plan put \"My site\" D:\\Site\\dist --to /public_html --contents --if-exists overwrite", "plan delete \"My site\" /public_html/old", "plan mkdir \"My site\" /public_html/img", "plan rename \"My site\" /public_html/a.html /public_html/b.html", "plan chmod \"My site\" 644 /public_html/index.html"],
+    result: "summary, plan (its id: apply takes it), kind, rows [ { local, remote, size, action, reason } ] (put actions: put (a new file), replace (an existing file, overwritten), skip, mkdir (a folder to make), dir (there already); delete, mkdir, rename, chmod: the action, or why not: gone, exists, in_way, link, placeholder, odd_name, case_twin, not_a_file, too_deep), rows_total, more, bytes, ready (advice only: apply derives every row again from the same inputs by the same rules).",
+    values: &[("action", &["put", "replace", "skip", "mkdir", "dir", "delete", "rename", "chmod", "gone", "exists", "in_way", "link", "placeholder", "odd_name", "case_twin", "not_a_file", "too_deep"])],
+    ..Cmd::EMPTY
+};
+
+const SITE_CMD: Cmd = Cmd {
+    name: "site",
+    purpose: "Add, change or remove a saved site, as VibeFTP's site manager does. A password comes only from standard input (--password-stdin), never from the command line or the environment. Changing the host, port, user or protocol forgets the saved password (give it again). The Agents switch is the person's own and is never set here (a new site is Off until the person opens it in the window); an unknown or changed host key or certificate is still trusted only in the window.",
+    args: &[
+        Arg { name: "what", ty: Type::Words(&["add", "edit", "remove"]), required: true, many: false, meaning: "add a site, edit one, remove one." },
+        Arg { name: "site", ty: Type::Text("site"), required: false, many: false, meaning: "edit, remove: the site's id or name." },
+    ],
+    options: &[
+        Opt::value("--name", Type::Text("name"), Def::None, "The site's name in the list."),
+        Opt::value("--protocol", Type::Words(&["ftp", "ftps", "sftp"]), Def::None, "add: required."),
+        Opt::value("--host", Type::Text("host"), Def::None, "add: required: the server's name or address."),
+        Opt::value("--port", Type::Text("port"), Def::None, "The port (empty or 0: the protocol's own)."),
+        Opt::value("--user", Type::Text("user"), Def::None, "The login name."),
+        Opt::value("--key-file", Type::Text("path"), Def::None, "SFTP: a private key file on this PC (empty: none)."),
+        Opt::value("--remote-folder", Type::Text("folder"), Def::None, "The folder the site opens in (empty: the last one)."),
+        Opt::value("--local-folder", Type::Text("folder"), Def::None, "The folder on this PC the site opens in."),
+        Opt::value("--connections", Type::Text("number"), Def::None, "The most links the site may open at once (0: the protocol's default)."),
+        Opt::value("--ftp-mode", Type::Words(&["passive", "active"]), Def::None, "FTP and FTPS: the data connection mode."),
+        Opt::flag("--password-stdin", "Read the password (or an SFTP key's passphrase) from standard input, one line, and save it in Windows' Credential Manager as the window does."),
+        Opt::flag("--forget-password", "edit: forget the saved password."),
+    ],
+    examples: &["site add --name \"My site\" --protocol sftp --host example.com --user me --password-stdin", "site edit \"My site\" --port 2222", "site remove \"My site\""],
+    result: "summary, site { id, name, protocol, host, port, agents }, password_saved.",
+    ..Cmd::EMPTY
+};
+
+const PLAN_ID: Arg = Arg { name: "plan id", ty: Type::Text("plan id"), required: true, many: false, meaning: "A plan's id as plan put printed it (p and 20 hex digits); never a path." };
+const BATCH_ID: Arg = Arg { name: "batch id", ty: Type::Text("batch id"), required: true, many: false, meaning: "A batch's id as apply or history printed it (b and 20 hex digits)." };
+
+const APPLY: Cmd = Cmd {
+    name: "apply",
+    purpose: "Carry out a plan once: each new file goes to a random temporary name in the folder (made exclusively, exactly the planned bytes), then gets its own name by a link that never replaces a file (hardlink@openssh.com), then the temporary name goes. Every row is first derived again from the plan's own inputs by the same rules plan put used; a row that differs from the plan file is not done (changed), and an edited plan is refused (plan_bad, damaged).",
+    args: &[PLAN_ID],
+    options: &[MAX, PASSIVE, ACTIVE_OPT, core::limit(1, 100_000, 200, "How many rows are listed.")],
+    examples: &["apply p0193b2c4d5e6f708192a"],
+    result: "summary, batch (its id: undo and recover take it), plan, folder, rows [ { remote, state, reason, size, temp } ] (state done, not_done, needs_window (config_name), unknown (the outcome could not be proved, for instance a link whose reply was lost and whose name could not be re-downloaded to compare: the temporary file is kept and named in temp, and recover settles it) or left_alone (a temporary file the server reports in another shape, named in temp); reason exists, changed, odd_name, too_long, deadline, site_closed, max_bytes, connection, server_error, no_safe_write, no_safe_rename, record, local_error, stopped, temp_left, temp_changed, unproved), rows_total, more, counts { done, not_done }, sent (bytes). Error partial when a row was not done (state batch_open when a row is unknown).",
+    values: &[("state", &["done", "not_done", "needs_window", "unknown", "left_alone"])],
+    ..Cmd::EMPTY
+};
+
+const UNDO: Cmd = Cmd {
+    name: "undo",
+    purpose: "Remove the files a batch placed, each only while it is still exactly what the batch placed: the same size and time on the server AND a fresh download hashes to what was sent. Anything else is left alone (changed). The batch must be bound to the plan it applied (the plan file, its applied mark naming this batch, the same site, server and folder, every row a put row of that plan): else damaged, nothing contacted.",
+    args: &[BATCH_ID],
+    options: &[
+        MAX,
+        PASSIVE,
+        ACTIVE_OPT,
+        Opt::value("--max-bytes", Type::Text("size"), Def::Text(crate::cli_put::PUT_MAX_BYTES), "The largest file downloaded again to prove it before removing it; a larger one is left (needs_window)."),
+        core::limit(1, 10_000, 200, "How many rows are listed."),
+    ],
+    examples: &["undo b0193b2c4d5e6f708192a"],
+    result: "summary, batch, rows [ { remote, state, reason } ] (state undone or not_done; reason changed, gone, needs_window, deadline, server_error), rows_total, more.",
+    values: &[("state", &["undone", "not_done"])],
+    ..Cmd::EMPTY
+};
+
+const RECOVER: Cmd = Cmd {
+    name: "recover",
+    purpose: "Settle a batch whose apply or undo was interrupted (killed, a dropped link, a lost reply), by the server's live listing: a temporary file removed only when it is provably this batch's (its recorded random name, size and time); a name whose link outcome is unknown counts as this batch's only when a fresh download of it (at most 2 GiB) hashes to what was sent; anything else left alone.",
+    args: &[BATCH_ID],
+    options: &[
+        MAX,
+        PASSIVE,
+        ACTIVE_OPT,
+        Opt::flag("--abandon", "Give the batch up without contacting the server (its server is gone, or recover cannot reach it): it is marked abandoned, the site is free for apply again, and the temporary names it may have left are listed for the person to look at and remove in VibeFTP's window."),
+        core::limit(1, 10_000, 200, "How many rows are listed."),
+    ],
+    examples: &["recover b0193b2c4d5e6f708192a", "recover b0193b2c4d5e6f708192a --abandon"],
+    result: "summary, batch, rows [ { remote, state, reason } ] (state done, not_done, exists, undone or left_alone), rows_total, more; with --abandon: state abandoned and temps [ the temporary names the batch may have left ].",
+    values: &[("state", &["done", "not_done", "exists", "undone", "left_alone"])],
+    ..Cmd::EMPTY
+};
+
+const HISTORY: Cmd = Cmd {
+    name: "history",
+    purpose: "The batches apply made, newest first, with what each did and whether one was interrupted (recover it).",
+    options: &[core::limit(1, 10_000, crate::cli_put::HISTORY_LIMIT, "How many batches are listed.")],
+    examples: &["history"],
+    result: "summary, batches [ { batch, plan, site, folder, made, state, done, undone, not_done } ] (state done, undone, open, interrupted or abandoned), batches_total, more.",
+    values: &[("state", &["done", "undone", "open", "interrupted", "abandoned"])],
+    ..Cmd::EMPTY
+};
+
 /// Every `error.state` word the command line can say beyond core's: its own, and the guard's walk
 /// words for `--to` and the own folders.
 #[cfg(not(feature = "dev-hooks"))]
@@ -213,11 +335,11 @@ const STATES: &[&str] = STATES_ALL;
 #[cfg(feature = "dev-hooks")]
 const STATES: &[&str] = &[
     "needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed",
-    "too_many", "login_busy",
+    "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder",
     "dev_home_missing", "not_loopback", "not_dev_path",
 ];
 #[cfg(not(feature = "dev-hooks"))]
-const STATES_ALL: &[&str] = &["needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed", "too_many", "login_busy"];
+const STATES_ALL: &[&str] = &["needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed", "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder"];
 
 /// VibeFTP's command line as `cli_core` takes it.
 pub static APP: core::App = core::App {
@@ -225,10 +347,10 @@ pub static APP: core::App = core::App {
     title: "VibeFTP",
     exe: "VibeFTP-cli.exe",
     version: crate::VERSION,
-    purpose: "Read sites saved in VibeFTP (FTP, FTPS, SFTP): test the login, list folders, walk a tree, download. Only sites the person opened to agents in VibeFTP's site manager, read-only: it never uploads, renames, deletes or changes anything on a server in this version, and never saves, edits or trusts anything.",
+    purpose: "Use sites saved in VibeFTP (FTP, FTPS, SFTP): test the login, list folders, walk a tree, download; and put NEW files on SFTP sites the person set to Change (plan put, apply, undo). Only sites the person opened to agents in VibeFTP's site manager. It never replaces, renames or deletes a file on a server (undo removes only a file it placed itself, still unchanged), and never saves, edits or trusts anything in VibeFTP.",
     internal: INTERNAL,
-    servers: "(the command line writes only to this PC's own disks)",
-    commands: &[SITES, TEST, LS, TREE, GET, core::HELP, core::VERSION],
+    servers: "(none: the command line takes only paths on this PC's own disks, to download into and to upload from)",
+    commands: &[SITES, TEST, LS, TREE, GET, PLAN, APPLY, UNDO, RECOVER, HISTORY, SITE_CMD, core::HELP, core::VERSION],
     states: STATES,
     notes: &[
         "A site is used only when the person set its Agents switch to Look or Change in VibeFTP's site manager (off by default): any other site is refused with needs_window (detail agents_off) before anything goes over the network. The switch stops text planted in a file name or a page from steering an agent to another saved site; it is no wall against a program that can edit VibeFTP's files or read the user's Credential Manager itself.",
@@ -239,6 +361,7 @@ pub static APP: core::App = core::App {
         "The saved password is masked (***) wherever a server repeats it exactly or URL- or base64-encoded (a password of three characters only as a whole word, never a reply's three-digit code); a server that repeats it changed (in another case, spaced, reversed) or as a file name is not recognised.",
         "It never opens a window, a dialog or Explorer, never asks for administrator rights, never starts a program, never opens, runs or previews a file it downloaded, never changes VibeFTP's settings or sites, and never takes the window's locks. Its own record of interrupted downloads and its cool-down marks are kept in VibeFTP's local data folder (cli).",
         "Sizes are bytes, durations milliseconds, remote times RFC 3339 in UTC; unknown is null.",
+        "Changing a server (plan, apply, undo, recover): on sites the person set to Change, FTP, FTPS and SFTP alike, the command line does what the window does, with the window's own steps: uploads (folders made as needed; an existing file skipped or overwritten), deletes, new folders, renames and moves, permissions. Like the window, it looks before it acts: a file that appears or changes on the server between that look and the write, rename or delete can be replaced or removed. On an SFTP server that offers hardlink@openssh.com a new file never replaces anything (it gets its name by a link). Every step is written to the command line's own record before it is taken, and recover settles an interrupted batch by the server's listing. undo puts back what the window could: it removes a new file, gives an overwritten file its old bytes from the copy kept first, removes a made folder while it is empty, renames back and sets permissions back, each only while the server still shows what apply left (a file swapped in just before the undo would go); a delete is final, and one that is interrupted (a kill, a dropped link) leaves the folder partly emptied: recover counts what is left (partly_deleted). undo and recover act only on a batch bound to the plan it applied and to the records of what it placed; someone who can already write VibeFTP's own data folder as this user can forge them all.",
     ],
     ..core::App::EMPTY
 };
@@ -281,6 +404,40 @@ pub trait Engine {
     /// the file after it returns: `Deadline` or `Stopped`.
     #[allow(clippy::too_many_arguments)]
     fn download(&self, remote: &str, file: std::fs::File, offset: u64, expected: Option<u64>, source: Option<(u64, u64)>, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail>;
+    /// The writer's: whether the server can give a file its name by a link that never replaces
+    /// (SFTP that advertised `hardlink@openssh.com`; never FTP), from the handshake.
+    fn can_link(&self, deadline: Instant) -> Result<bool, Fail>;
+    /// The writer's upload of a NEW file `remote` under an exclusive create, from `file` (the
+    /// proved handle, from its start), exactly `size` bytes: the bytes sent. Deadline and `keep`
+    /// as `download`.
+    #[allow(clippy::too_many_arguments)]
+    fn put_new(&self, remote: &str, file: std::fs::File, size: u64, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<u64, Fail>;
+    /// What is at `path` itself (LSTAT: a link is a link, never its target); None when nothing is.
+    fn lstat(&self, path: &str, deadline: Instant) -> Result<Option<Entry>, Fail>;
+    /// The writer's naming step: `new` made a second name of `old` by a link that never replaces.
+    /// `Ok(false)`: not advertised, nothing sent.
+    fn link(&self, old: &str, new: &str, deadline: Instant) -> Result<bool, Fail>;
+    /// A file removed only while it is still what `seen` says (the engine's own check right before
+    /// the remove).
+    fn remove(&self, path: &str, seen: &Entry, deadline: Instant) -> Result<(), Fail>;
+    /// The window's delete (`ops::remote_delete`): a file, or a folder with everything in it
+    /// (never through a link), only while it is still what `seen` says.
+    fn delete(&self, path: &str, is_dir: bool, seen: &Entry, deadline: Instant) -> Result<(), Fail>;
+    /// The window's upload of one file (`ops::upload_from`, the body of its upload) from `file`:
+    /// `fresh` for a name a listing showed free (never replaced: `NameTaken`), else a replace.
+    #[allow(clippy::too_many_arguments)]
+    fn upload(&self, remote: &str, file: std::fs::File, fresh: bool, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail>;
+    /// The window's new folder (`ops::remote_mkdir`).
+    fn mkdir(&self, path: &str, deadline: Instant) -> Result<(), Fail>;
+    /// The window's rename and move (`ops::remote_rename`): `replace` the target row the person
+    /// agreed to replace (None never replaces).
+    fn rename(&self, from: &str, to: &str, replace: Option<&Entry>, deadline: Instant) -> Result<(), Fail>;
+    /// The window's Permissions (`ops::remote_chmod`).
+    fn chmod(&self, path: &str, mode: u32, deadline: Instant) -> Result<(), Fail>;
+    /// The site manager's save (`ops::site_save`): `password` Some("") forgets the saved one.
+    fn site_save(&self, site: Site, password: Option<String>, deadline: Instant) -> Result<Site, Fail>;
+    /// The site manager's delete (`ops::site_delete`).
+    fn site_delete(&self, id: &str, deadline: Instant) -> Result<(), Fail>;
     /// Logs out (bounded).
     fn disconnect(&self);
     /// The protocol lines the engine logged so far, as it shaped them (unfiltered: `log_lines`
@@ -340,6 +497,30 @@ impl RealEngine {
 
     fn rt(&self) -> &tokio::runtime::Runtime {
         self.rt.as_ref().expect("the runtime lives as long as the engine")
+    }
+
+    /// Waits for an engine task that honours `cancel`; at the deadline, or when `keep` says no
+    /// (asked at least every second, on this thread), sets `cancel` and waits (bounded) for the
+    /// task to end, so nothing more is written after it returns.
+    fn wait_cancelling<T: Send + 'static>(&self, task: tokio::task::JoinHandle<vibeftp_core::error::Result<T>>, cancel: Arc<AtomicBool>, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<T, Fail> {
+        let why = self.rt().block_on(async {
+            let mut task = task;
+            loop {
+                let tick = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1));
+                tokio::select! {
+                    r = &mut task => return Ok(r.map_err(|e| AppError::Msg(e.to_string())).and_then(|r| r)),
+                    _ = tokio::time::sleep(tick) => {}
+                }
+                let why = if Instant::now() >= deadline { Fail::Deadline } else if !keep() { Fail::Stopped } else { continue };
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut task).await;
+                return Err(why);
+            }
+        });
+        match why {
+            Ok(r) => r.map_err(Fail::App),
+            Err(f) => Err(f),
+        }
     }
 
     fn session(&self) -> Result<String, Fail> {
@@ -404,6 +585,71 @@ impl Engine for RealEngine {
             Ok(r) => r.map_err(Fail::App),
             Err(f) => Err(f),
         }
+    }
+
+    fn can_link(&self, deadline: Instant) -> Result<bool, Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::can_link(&self.core, s))
+    }
+
+    fn put_new(&self, remote: &str, file: std::fs::File, size: u64, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<u64, Fail> {
+        let s = self.session()?;
+        let each: vibeftp_core::protocol::ReportFn = Arc::new(move |_f: &str, done: u64, _t: Option<u64>| report(done));
+        let (core, remote, flag) = (self.core.clone(), remote.to_string(), cancel.clone());
+        let task = self.rt().spawn(async move { vibeftp_core::ops::put_new(&core, s, remote, file, size, flag, each).await });
+        self.wait_cancelling(task, cancel, deadline, keep)
+    }
+
+    fn lstat(&self, path: &str, deadline: Instant) -> Result<Option<Entry>, Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_lstat(&self.core, s, path.to_string()))
+    }
+
+    fn link(&self, old: &str, new: &str, deadline: Instant) -> Result<bool, Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::link_new(&self.core, s, old.to_string(), new.to_string()))
+    }
+
+    fn remove(&self, path: &str, seen: &Entry, deadline: Instant) -> Result<(), Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_delete(&self.core, s, path.to_string(), false, seen.clone(), vibeftp_core::protocol::Looks::default()))
+    }
+
+    fn delete(&self, path: &str, is_dir: bool, seen: &Entry, deadline: Instant) -> Result<(), Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_delete(&self.core, s, path.to_string(), is_dir, seen.clone(), vibeftp_core::protocol::Looks::default()))
+    }
+
+    fn upload(&self, remote: &str, file: std::fs::File, fresh: bool, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail> {
+        let s = self.session()?;
+        let each: vibeftp_core::protocol::ReportFn = Arc::new(move |_f: &str, done: u64, _t: Option<u64>| report(done));
+        let (core, remote, flag) = (self.core.clone(), remote.to_string(), cancel.clone());
+        let fresh = if fresh { vibeftp_core::protocol::Fresh::Listed } else { vibeftp_core::protocol::Fresh::No };
+        let task = self.rt().spawn(async move { vibeftp_core::ops::upload_from(&core, s, remote, file, fresh, flag, each).await });
+        self.wait_cancelling(task, cancel, deadline, keep)
+    }
+
+    fn mkdir(&self, path: &str, deadline: Instant) -> Result<(), Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_mkdir(&self.core, s, path.to_string()))
+    }
+
+    fn rename(&self, from: &str, to: &str, replace: Option<&Entry>, deadline: Instant) -> Result<(), Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_rename(&self.core, s, from.to_string(), to.to_string(), replace.cloned(), vibeftp_core::protocol::Looks::default()))
+    }
+
+    fn chmod(&self, path: &str, mode: u32, deadline: Instant) -> Result<(), Fail> {
+        let s = self.session()?;
+        self.bounded(deadline, vibeftp_core::ops::remote_chmod(&self.core, s, vec![path.to_string()], mode))
+    }
+
+    fn site_save(&self, site: Site, password: Option<String>, deadline: Instant) -> Result<Site, Fail> {
+        self.bounded(deadline, vibeftp_core::ops::site_save(&self.core, site, password))
+    }
+
+    fn site_delete(&self, id: &str, deadline: Instant) -> Result<(), Fail> {
+        self.bounded(deadline, vibeftp_core::ops::site_delete(&self.core, id.to_string()))
     }
 
     fn disconnect(&self) {
@@ -578,6 +824,12 @@ pub(crate) enum Line {
     Ls { site: String, path: Option<String>, passive: bool, max: Duration },
     Tree { site: String, path: String, since: Option<i64>, depth: usize, passive: bool, max: Duration },
     Get(crate::cli_get::GetArgs),
+    Plan(crate::cli_put::PlanArgs),
+    Site(crate::cli_put::SiteArgs),
+    Apply { id: String, max: Duration },
+    Undo { id: String, max: Duration, max_bytes: u64 },
+    Recover { id: String, max: Duration, abandon: bool },
+    History,
 }
 
 /// A positional or option value as text: Unicode, not empty, at most `PATH_CAP`, no control
@@ -642,6 +894,90 @@ pub(crate) fn line(p: &core::Parsed) -> Result<Line, Usage> {
             let to = p.text("--to").map(OsStr::to_os_string).ok_or_else(|| core::usage(&APP, Some("get"), "get needs --to, the folder on this PC to download into.", None))?;
             Line::Get(crate::cli_get::GetArgs { site: site(p)?, paths, to, resume: p.flag("--resume"), max_bytes, max: max(p), passive: p.flag("--passive") })
         }
+        "plan" => {
+            if p.flag("--active") {
+                ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if p.flag("--passive") {
+                PASSIVE_ALL.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            let kind = plain_text(p, "kind", &p.args[0])?;
+            let to = p.text("--to").map(|v| plain_text(p, "--to value", v)).transpose()?;
+            if kind == "put" {
+                let Some(to) = &to else {
+                    return Err(core::usage(&APP, Some("plan"), "plan put needs --to, the folder on the server the files go into.", None));
+                };
+                if let Err(why) = crate::cli_put::check_to(to) {
+                    return Err(core::usage(&APP, Some("plan"), &format!("--to takes a folder written from the server's root, such as /public_html ({why})."), Some(OsStr::new(to))));
+                }
+            }
+            let size = p.text("--max-bytes").map(|v| plain_text(p, "--max-bytes value", v)).transpose()?.unwrap_or_else(|| crate::cli_put::PUT_MAX_BYTES.into());
+            let max_bytes = parse_size(&size).ok_or_else(|| core::usage(&APP, Some("plan"), "--max-bytes takes a number of bytes, or one with K, M, G or T (2G), from 1 byte to 16T.", Some(OsStr::new(&size))))?;
+            let mut paths = p.args[2..].to_vec();
+            let mut mode = None;
+            if kind == "chmod" {
+                let m = plain_text(p, "mode", &paths[0])?;
+                mode = Some(u32::from_str_radix(&m, 8).ok().filter(|v| (3..=4).contains(&m.len()) && *v <= 0o7777).ok_or_else(|| core::usage(&APP, Some("plan"), "chmod takes a mode in octal, such as 644 or 0755.", Some(&paths[0])))?);
+                paths.remove(0);
+                if paths.is_empty() {
+                    return Err(core::usage(&APP, Some("plan"), "chmod takes the mode, then one or more paths on the server.", None));
+                }
+            }
+            if kind == "rename" && paths.len() != 2 {
+                return Err(core::usage(&APP, Some("plan"), "rename takes two paths: the path on the server and its new path.", None));
+            }
+            if kind != "put" {
+                for v in &paths {
+                    let t = plain_text(p, "server path", v)?;
+                    if let Err(why) = crate::cli_put::check_to(&t) {
+                        return Err(core::usage(&APP, Some("plan"), &format!("A path on the server is written from its root, such as /public_html/a.txt ({why})."), Some(v)));
+                    }
+                }
+            }
+            let if_exists = p.word("--if-exists").unwrap_or("skip").to_string();
+            Line::Plan(crate::cli_put::PlanArgs { kind, site: plain_text(p, "site", &p.args[1])?, paths, to: to.unwrap_or_default(), max_bytes, if_exists, contents: p.flag("--contents"), replace: p.flag("--replace"), no_keep: p.flag("--no-keep"), mode, max: max(p) })
+        }
+        "site" => {
+            let what = plain_text(p, "what", &p.args[0])?;
+            if what != "add" && p.args.len() < 2 {
+                return Err(core::usage(&APP, Some("site"), "site edit and site remove take the site's id or name.", None));
+            }
+            let mut fields = Vec::new();
+            for o in ["--name", "--host", "--port", "--user", "--key-file", "--remote-folder", "--local-folder", "--connections"] {
+                if let Some(v) = p.text(o) {
+                    fields.push((o, plain_text(p, o, v)?));
+                }
+            }
+            for o in ["--protocol", "--ftp-mode"] {
+                if let Some(v) = p.word(o) {
+                    fields.push((o, v.to_string()));
+                }
+            }
+            Line::Site(crate::cli_put::SiteArgs { what, site: p.args.get(1).map(|v| plain_text(p, "site", v)).transpose()?, fields, password_stdin: p.flag("--password-stdin"), forget: p.flag("--forget-password") })
+        }
+        "apply" | "undo" | "recover" => {
+            if p.flag("--active") {
+                ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if p.flag("--passive") {
+                PASSIVE_ALL.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            let (lead, what) = if p.name() == "apply" { ('p', "plan id") } else { ('b', "batch id") };
+            let id = plain_text(p, what, &p.args[0])?;
+            if !crate::cli_put::is_id(&id, lead) {
+                return Err(core::usage(&APP, Some(p.name()), &format!("The {what} is not one this command line printed ({lead} and 20 hex digits); a path is never taken."), Some(&p.args[0])));
+            }
+            match p.name() {
+                "apply" => Line::Apply { id, max: max(p) },
+                "recover" => Line::Recover { id, max: max(p), abandon: p.flag("--abandon") },
+                _ => {
+                    let size = p.text("--max-bytes").map(|v| plain_text(p, "--max-bytes value", v)).transpose()?.unwrap_or_else(|| crate::cli_put::PUT_MAX_BYTES.into());
+                    let max_bytes = parse_size(&size).ok_or_else(|| core::usage(&APP, Some("undo"), "--max-bytes takes a number of bytes, or one with K, M, G or T (2G), from 1 byte to 16T.", Some(OsStr::new(&size))))?;
+                    Line::Undo { id, max: max(p), max_bytes }
+                }
+            }
+        }
+        "history" => Line::History,
         _ => Line::Core,
     })
 }
@@ -658,6 +994,12 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
         Line::Ls { site, path, passive, max } => ls(call, svc, &site, path, passive, max),
         Line::Tree { site, path, since, depth, passive, max } => tree(call, svc, &site, &path, since, depth, passive, max),
         Line::Get(a) => crate::cli_get::get(a, call, svc, off_pc),
+        Line::Plan(a) => crate::cli_put::plan(a, call, svc),
+        Line::Site(a) => crate::cli_put::site(a, call, svc),
+        Line::Apply { id, max } => crate::cli_put::apply(&id, max, call, svc),
+        Line::Undo { id, max, max_bytes } => crate::cli_put::undo(&id, max, max_bytes, call, svc),
+        Line::Recover { id, max, abandon } => crate::cli_put::recover(&id, max, abandon, call, svc),
+        Line::History => crate::cli_put::history(call, svc),
     }
 }
 
@@ -859,8 +1201,8 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
     if let Ok(ip) = s.host.parse::<std::net::IpAddr>() {
         s.host = ip.to_string();
     }
-    if s.protocol != Protocol::Sftp && s.ftp_mode == "active" {
-        if !passive {
+    if s.protocol != Protocol::Sftp && s.ftp_mode == "active" && !ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        if !passive && !PASSIVE_ALL.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Failure::refused("The site is saved in active FTP mode, which listens for the server's connection; give --passive to connect passively for this command, so nothing was sent.", "active_mode").with_value(v));
         }
         s.ftp_mode = "passive".into();
@@ -1270,6 +1612,8 @@ fn test(call: &Call, svc: &Services, asked: &str, log: bool, private: bool, pass
     let pin = open.saved.pin(site);
     let old_pin = site.protocol == Protocol::Sftp && pin.as_deref().is_some_and(|p| !p.contains(' '));
     let raw = open.engine.log();
+    // Whether the writer could change this server: SFTP that offers a link that never replaces.
+    let writes = site.protocol == Protocol::Sftp && open.engine.can_link(deadline).unwrap_or(false);
     open.engine.disconnect();
     let kind = match site.protocol {
         Protocol::Sftp => "ssh",
@@ -1291,6 +1635,7 @@ fn test(call: &Call, svc: &Services, asked: &str, log: bool, private: bool, pass
     r.set("connected", true);
     r.set("start_folder", outside(&open.start, site, private));
     r.set("connections", site.max_connections());
+    r.set("safe_writes", writes);
     r.set("trust", obj! { "kind" => kind, "pinned" => pin.is_some(), "fingerprint" => pin, "old_pin" => old_pin });
     if log {
         let (lines, left) = log_lines(&raw, site, private);

@@ -895,9 +895,16 @@ impl SftpConn {
     }
 
     pub async fn upload_file(&self, local: &Path, remote: &str, offset: u64, fresh: Fresh, ctx: &Ctx) -> Result<()> {
+        let file = std::fs::File::open(local)?;
+        self.upload_file_from(file, remote, offset, fresh, ctx).await
+    }
+
+    /// `upload_file` from a file the caller opened (the command line's held handle): the same
+    /// steps, from the exclusive create (or the replace the person agreed to) to the last byte.
+    pub async fn upload_file_from(&self, file: std::fs::File, remote: &str, offset: u64, fresh: Fresh, ctx: &Ctx) -> Result<()> {
         ctx.check()?;
         log::info!(target: "vibeftp", "SFTP put {remote} (offset {offset})");
-        let mut src = tokio::fs::File::open(local).await?;
+        let mut src = tokio::fs::File::from_std(file);
         let meta = src.metadata().await.ok();
         let total = meta.as_ref().map(|m| m.len());
         *ctx.source.lock().unwrap() = meta.as_ref().map(|m| (m.len(), m.modified().map(millis).unwrap_or(0)));
@@ -960,6 +967,74 @@ impl SftpConn {
         }
         (ctx.report)(remote, done, Some(done));
         Ok(())
+    }
+
+    /// The command line's safe write (VibeFTP-cli.exe `apply`; the window never calls these):
+    /// whether the server advertised `hardlink@openssh.com` in its version reply (nothing sent).
+    pub fn can_link(&self) -> bool {
+        self.sftp.supports_hardlink()
+    }
+
+    /// The command line's upload of a NEW file: `remote` made by an exclusive create only (never
+    /// a plain create, never a truncate, no fallback), filled from the caller's own `file` from
+    /// its start with exactly `size` bytes (a file that grew since is not read past `size`; one
+    /// that ended early is an error); the bytes sent. A name that is taken: `NameTaken`. A server
+    /// that refuses exclusive creates: `NotSafe("no_exclusive_create")`, nothing written. `cancel`
+    /// ends it before the next write; `report` hears the bytes sent so far.
+    pub async fn put_new(&self, remote: &str, file: std::fs::File, size: u64, cancel: &AtomicBool, report: &(dyn Fn(u64) + Send + Sync)) -> Result<u64> {
+        use std::io::Read;
+        log::info!(target: "vibeftp", "SFTP put new {remote}");
+        let mut dst = match self.sftp.open_with_flags(remote, OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE).await {
+            Ok(f) => f,
+            Err(e) => {
+                // SFTP v3 says only "failure" for a name that exists: ask what is there.
+                return Err(match stat_on(&self.sftp, remote).await {
+                    Ok(Some(now)) => AppError::NameTaken { name: split_remote(remote).1, now: Some(now) },
+                    Err(e2) if e2.is_connection_error() => e2,
+                    _ if matches!(&e, russh_sftp::client::error::Error::Status(s) if matches!(s.status_code, StatusCode::OpUnsupported)) => AppError::NotSafe("no_exclusive_create"),
+                    _ => e.into(),
+                });
+            }
+        };
+        let mut src = file.take(size);
+        let mut buf = vec![0u8; CHUNK];
+        let mut done: u64 = 0;
+        loop {
+            let n = match src.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = dst.shutdown().await;
+                    return Err(e.into());
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                let _ = dst.shutdown().await;
+                return Err(AppError::Cancelled);
+            }
+            dst.write_all(&buf[..n]).await.map_err(write_refused)?;
+            done += n as u64;
+            report(done);
+        }
+        dst.shutdown().await.map_err(write_refused)?;
+        if done != size {
+            return Err(AppError::Msg("the local file ended before its planned size (it changed while it was read)".into()));
+        }
+        Ok(done)
+    }
+
+    /// The command line's naming step: `new` made a second name of `old` by `hardlink@openssh.com`,
+    /// which never replaces a file (it fails when `new` exists). `Ok(false)`: the server did not
+    /// advertise it (nothing was sent), or answered that it does not support it after all.
+    pub async fn link(&self, old: &str, new: &str) -> Result<bool> {
+        log::info!(target: "vibeftp", "SFTP link {old} -> {new}");
+        match self.sftp.hardlink(old, new).await {
+            Ok(sent) => Ok(sent),
+            Err(russh_sftp::client::error::Error::Status(s)) if matches!(s.status_code, StatusCode::OpUnsupported) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub async fn disconnect(&self) {

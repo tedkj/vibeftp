@@ -72,6 +72,10 @@ pub enum AppError {
     /// asks for one): the folder.
     #[error("{}: the folder holds more than the command line takes at once", crate::logger::masked(.0))]
     ListTooBig(String),
+    /// A step the command line's writer will not take because this server cannot do it without
+    /// possibly replacing a file (`no_safe_write`, `no_safe_rename`, `no_exclusive_create`).
+    #[error("This server cannot do that safely ({0})")]
+    NotSafe(&'static str),
     #[error("Authentication failed")]
     AuthFailed,
     /// An encrypted key file the passphrase given does not open (whatever its format).
@@ -156,6 +160,7 @@ impl AppError {
             AppError::SecretUnavailable(_) | AppError::Keyring(_) => "secret_missing".into(),
             AppError::Json(_) => "json".into(),
             AppError::ListTooBig(_) => "too_many".into(),
+            AppError::NotSafe(w) => (*w).into(),
             AppError::Msg(_) | AppError::Tallied(_) | AppError::Unreadable { .. } | AppError::UnsentEdits(_) => "engine".into(),
         }
     }

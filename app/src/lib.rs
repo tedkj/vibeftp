@@ -6,6 +6,7 @@ pub mod check;
 pub mod cli;
 pub mod cli_core;
 pub mod cli_get;
+pub mod cli_put;
 pub mod cli_guard;
 pub mod controller;
 pub mod format;
