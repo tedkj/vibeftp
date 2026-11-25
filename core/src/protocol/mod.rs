@@ -405,6 +405,31 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Where one file's download writes. `Path`: the window's way, opened here by name exactly as
+/// before (`fresh`: made new, never over a file that took the name). `File`: the command line's
+/// way (VibeFTP-cli.exe `get`), a file the caller made itself by handle inside a folder it holds,
+/// written from the offset asked (which must be its length), never opened by name and never
+/// marked here (the caller writes its Mark of the Web through the same handle). The window never
+/// builds a `File`.
+pub(crate) enum Dst<'a> {
+    Path { local: &'a Path, fresh: bool },
+    File(std::fs::File),
+}
+
+/// The caller's file (`Dst::File`) ready to take bytes at `offset`: its length must be `offset`
+/// (a part another process grew or cut since the caller proved it is never spliced), and it is
+/// positioned there.
+pub(crate) fn file_at(mut file: std::fs::File, offset: u64, remote: &str) -> Result<std::fs::File> {
+    use std::io::{Seek, SeekFrom};
+    let len = file.metadata()?.len();
+    if len != offset {
+        let name = split_remote(remote).1;
+        return Err(AppError::Msg(format!("{name}: the local file changed while waiting ({len} bytes now, resume expected {offset})")));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    Ok(file)
+}
+
 /// What a download's decision was made on, checked again where the write starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seen {
@@ -995,6 +1020,16 @@ impl Remote {
         }
     }
 
+    /// `list` held to `budget` bytes of lines, names and paths together (the command line's route,
+    /// whose memory must stay bounded however deep the folder; past it `AppError::ListTooBig`).
+    /// The window never calls it.
+    pub async fn list_bounded(&self, path: &str, budget: usize) -> Result<Vec<Entry>> {
+        match self {
+            Remote::Ftp(c) => c.list_bounded(path, budget).await,
+            Remote::Sftp(c) => c.list_bounded(path, budget).await,
+        }
+    }
+
     /// `list` for callers that take a missing name as absent: a listing the server cut
     /// short is an error, not a partial answer.
     pub async fn list_complete(&self, path: &str) -> Result<Vec<Entry>> {
@@ -1093,6 +1128,18 @@ impl Remote {
         match self {
             Remote::Ftp(c) => c.download_file(remote, local, offset, expected, fresh, seen, ctx).await,
             Remote::Sftp(c) => c.download_file(remote, local, offset, expected, fresh, seen, ctx).await,
+        }
+    }
+
+    /// The command line's download of one file into `file`, a file it made itself by handle
+    /// (`Dst::File`), from `offset` (its length now): the same reads, checks and length rule as
+    /// `download_file`, with nothing opened or marked by name. `seen`: the server's file a resume
+    /// offset was chosen for (another one there is `SourceChanged`, nothing written). The window
+    /// never calls it.
+    pub async fn download_into(&self, remote: &str, file: std::fs::File, offset: u64, expected: Option<u64>, seen: Seen, ctx: &Ctx) -> Result<()> {
+        match self {
+            Remote::Ftp(c) => c.download_into(remote, file, offset, expected, seen, ctx).await,
+            Remote::Sftp(c) => c.download_into(remote, file, offset, expected, seen, ctx).await,
         }
     }
 

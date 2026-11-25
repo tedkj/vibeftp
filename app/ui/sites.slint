@@ -37,6 +37,7 @@ export component SiteManager {
     in-out property <string> f-key;
     in-out property <int> f-mode;        // 0 passive, 1 active
     in-out property <int> f-parallel;    // index into the Connections choices
+    in-out property <int> f-agents;      // 0 off, 1 look, 2 change (VibeFTP-cli.exe)
     in-out property <string> f-rpath;
     in-out property <string> f-lpath;
     in property <bool> dirty;
@@ -272,6 +273,18 @@ export component SiteManager {
                             changed => { root.edited(); }
                         }
                         Hint { text: "one browses, the rest transfer. Shared hosts often cap FTP at 2"; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Label { text: "Agents"; }
+                        Segmented {
+                            inert: !root.top;
+                            label: "Agents";
+                            options: ["Off", "Look", "Change"];
+                            selected <=> root.f-agents;
+                            changed => { root.edited(); }
+                        }
+                        Hint { text: root.f-agents == 0 ? "scripts and AI agents can't use this site" : root.f-agents == 1 ? "scripts and AI agents can list and download, never change" : "scripts and AI agents can list and download; changes come in a later version"; }
                     }
                     HorizontalLayout {
                         spacing: 12px;

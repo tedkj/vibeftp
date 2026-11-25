@@ -1,12 +1,15 @@
 use serde::Serialize;
 
+/// The texts that can carry a server's words (a reply, a status, a name) are masked as they are
+/// shown (`logger::masked`): a server that echoes a secret it was sent never gets it into a
+/// toast, a log line or the command line's output.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(.0))]
     Msg(String),
     /// A delete's error that already says how many items it deleted (a walk bound's sentence,
     /// or an error given the count): `ops::delete_on` never adds the count to it again (RL5-1).
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(.0))]
     Tallied(String),
     /// sites.json or known_hosts.json is sound JSON but not in a shape this build can read at
     /// all: it is left as it is and no change is made to it (`path`: the file, for a Show
@@ -50,7 +53,7 @@ pub enum AppError {
         actual: String,
     },
     /// The site says a password is saved, but the keychain has none (or cannot be read).
-    #[error("Saved password unavailable: {0}")]
+    #[error("Saved password unavailable: {}", crate::logger::masked(.0))]
     SecretUnavailable(String),
     /// The edit copy holds bytes the server never got (a failed or cancelled save, or edits
     /// made after watching stopped); downloading would replace them.
@@ -59,12 +62,16 @@ pub enum AppError {
     /// An upload that the folder's listing showed as new found the name taken when its first
     /// write was about to start (`now`: what is there, `None` when the server would not say).
     /// The transfer decides about it as about any existing file (review SOL-FTP-1).
-    #[error("{name}: another file took this name on the server after its folder was listed")]
+    #[error("{}: another file took this name on the server after its folder was listed", crate::logger::masked(.name))]
     NameTaken { name: String, now: Option<crate::types::Entry> },
     /// A resumed download found the server's file is not the one its offset was chosen for
     /// (`size`, `modified`: what the server says now). Nothing was written (review SOL-FTP-3).
-    #[error("{name}: the file on the server changed since it was compared; nothing was written")]
+    #[error("{}: the file on the server changed since it was compared; nothing was written", crate::logger::masked(.name))]
     SourceChanged { name: String, size: Option<u64>, modified: u64 },
+    /// A listing past the command line's memory budget (`Remote::list_bounded`; the window never
+    /// asks for one): the folder.
+    #[error("{}: the folder holds more than the command line takes at once", crate::logger::masked(.0))]
+    ListTooBig(String),
     #[error("Authentication failed")]
     AuthFailed,
     /// An encrypted key file the passphrase given does not open (whatever its format).
@@ -75,23 +82,84 @@ pub enum AppError {
     /// A panic while the FTP link was in use: its state is unknown, so it must be redialled.
     #[error("FTP connection poisoned")]
     Poisoned,
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(&.0.to_string()))]
     Io(#[from] std::io::Error),
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(&.0.to_string()))]
     Ftp(#[from] suppaftp::FtpError),
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(&.0.to_string()))]
     Ssh(#[from] russh::Error),
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(&.0.to_string()))]
     Sftp(#[from] russh_sftp::client::error::Error),
-    #[error("{0}")]
+    #[error("{}", crate::logger::masked(&.0.to_string()))]
     Key(#[from] russh::keys::Error),
-    #[error("Keychain: {0}")]
+    #[error("Keychain: {}", crate::logger::masked(&.0.to_string()))]
     Keyring(#[from] keyring::Error),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl AppError {
+    /// An encrypted SSH key that was given no passphrase: decided on the variant and the engine's
+    /// own unmasked words, never on the (masked) Display, so no password can change the answer.
+    pub fn key_locked(&self) -> bool {
+        match self {
+            AppError::Key(k) => k.to_string().starts_with("The key is encrypted"),
+            AppError::Msg(m) => m.starts_with("The key is encrypted"),
+            _ => false,
+        }
+    }
+
+    /// An edit open refused because the file is being uploaded or opened right now (`edit_open`'s
+    /// own words, read unmasked): something to wait for, not a failure.
+    pub fn is_busy_refusal(&self) -> bool {
+        matches!(self, AppError::Msg(m) if ["is being uploaded right now", "is still being uploaded", "is already being opened"].iter().any(|p| m.contains(p)))
+    }
+
+    /// What kind of error this is, from a fixed list of words, with an FTP reply's three-digit code
+    /// or an SFTP status's name: never a server's text (VibeFTP-cli.exe's `detail`; the window does
+    /// not use it).
+    pub fn kind(&self) -> String {
+        use std::io::ErrorKind as K;
+        let io = |e: &std::io::Error| {
+            match e.kind() {
+                K::ConnectionRefused => "connection_refused",
+                K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe | K::UnexpectedEof => "connection_dropped",
+                K::TimedOut | K::WouldBlock => "timed_out",
+                K::NotFound => "not_found",
+                K::PermissionDenied => "denied",
+                K::StorageFull | K::QuotaExceeded => "disk_full",
+                K::AlreadyExists => "exists",
+                _ => "io",
+            }
+            .to_string()
+        };
+        match self {
+            AppError::Io(e) => io(e),
+            AppError::Ftp(suppaftp::FtpError::ConnectionError(e)) => io(e),
+            AppError::Ftp(suppaftp::FtpError::UnexpectedResponse(r)) => format!("ftp_reply {}", r.status.code()),
+            AppError::Ftp(suppaftp::FtpError::SecureError(_)) => "tls".into(),
+            AppError::Ftp(_) => "ftp".into(),
+            AppError::Sftp(russh_sftp::client::error::Error::Status(s)) => format!("sftp_status {:?}", s.status_code).to_lowercase(),
+            AppError::Sftp(_) => "sftp".into(),
+            AppError::Ssh(_) => "ssh".into(),
+            AppError::Key(_) => "key_file".into(),
+            AppError::AuthFailed => "login_refused".into(),
+            AppError::WrongPassphrase => "passphrase".into(),
+            AppError::Cancelled => "cancelled".into(),
+            AppError::NotConnected | AppError::Poisoned => "not_connected".into(),
+            AppError::SourceChanged { .. } => "changed".into(),
+            AppError::NameTaken { .. } => "exists".into(),
+            AppError::HostKeyChanged { .. } | AppError::HostKeyTypeChanged { .. } => "host_key_changed".into(),
+            AppError::HostKeyUnknown { .. } => "host_key_unknown".into(),
+            AppError::CertUnknown { .. } => "certificate_unknown".into(),
+            AppError::CertChanged { .. } => "certificate_changed".into(),
+            AppError::SecretUnavailable(_) | AppError::Keyring(_) => "secret_missing".into(),
+            AppError::Json(_) => "json".into(),
+            AppError::ListTooBig(_) => "too_many".into(),
+            AppError::Msg(_) | AppError::Tallied(_) | AppError::Unreadable { .. } | AppError::UnsentEdits(_) => "engine".into(),
+        }
+    }
+
     /// True when the underlying connection is probably dead and a reconnect
     /// plus retry makes sense.
     pub fn is_connection_error(&self) -> bool {

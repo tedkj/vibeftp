@@ -279,6 +279,22 @@ pub fn paths() -> Paths {
     }
 }
 
+/// `paths` for the command line (VibeFTP-cli.exe): the same folders, fetched without Windows
+/// checking that they are there (`cli_guard::known_folder_unverified`), so a profile redirected to
+/// a share is never contacted to find its name; the command line judges the text before anything
+/// opens it. No home folder: the command line has no local pane.
+pub fn paths_unverified() -> Paths {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
+    const ID: &str = "com.tedkj.vibeftp";
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    let fetch = crate::cli_guard::known_folder_unverified;
+    Paths {
+        config: fetch(&FOLDERID_RoamingAppData).unwrap_or_else(|| env("APPDATA")).join(ID),
+        local_data: fetch(&FOLDERID_LocalAppData).unwrap_or_else(|| env("LOCALAPPDATA")).join(ID),
+        home: None,
+    }
+}
+
 /// A development profile under `home` (VIBEFTP_DEV_HOME, `dev-hooks` builds only): config
 /// (sites, pins, prefs), local data (edit copies, updates) and the local pane's home all inside
 /// it, so a live check never reads or writes the user's real profile.

@@ -1226,9 +1226,10 @@ impl App {
             // An encrypted key without a passphrase, or with one that does not open it.
             _ if site.protocol == Protocol::Sftp
                 && !site.key_path.is_empty()
-                && (e.to_string().starts_with("The key is encrypted") || matches!(e, AppError::WrongPassphrase)) =>
+                && (e.key_locked() || matches!(e, AppError::WrongPassphrase)) =>
             {
-                let locked = e.to_string().starts_with("The key is encrypted");
+                // On the error itself, never its shown text (masked against the session's secrets).
+                let locked = e.key_locked();
                 let label = if locked { "Key passphrase" } else { "Key passphrase (the one given did not open the key)" };
                 if let Some((s, pw)) = self.ask_secret(site.clone(), label).await
                     && !pw.is_empty()

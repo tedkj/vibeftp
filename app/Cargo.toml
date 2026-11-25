@@ -22,11 +22,20 @@ path = "src/bin/kitchen.rs"
 name = "vibeftp-native"
 path = "src/main.rs"
 
+# VibeFTP-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe that only reads, on sites the person opened to agents (src/cli.rs). tests/pe.rs
+# checks it is the one other shipped bin.
+[[bin]]
+name = "vibeftp-cli"
+path = "src/bin/vibeftp-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBEFTP_DEV_CONNECT, _PASSWORD, _LOCAL, _LOG;
 # _HOME runs on a profile and keychain namespace of its own).
 # Never in a shipped build.
-dev-hooks = []
+# The command line's dev-hooks build reads its secrets from plain files in its dev home
+# (vibeftp-core's dev-keychain), never from Windows' Credential Manager.
+dev-hooks = ["vibeftp-core/dev-keychain"]
 
 [dependencies]
 vibeftp-core = { path = "../core" }
@@ -84,6 +93,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    # The command line's shared files (src/cli_core.rs, cli_guard.rs) and its downloads: local
+    # times, Windows' table of this logon session's connections (local, no packet), files made,
+    # renamed and deleted inside a folder held open (NtCreateFile, NtSetInformationFile).
+    "Win32_System_Time",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_NetworkManagement_NetManagement",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]

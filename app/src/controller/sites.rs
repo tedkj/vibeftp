@@ -9,7 +9,7 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
 use vibeftp_core::error::AppError;
-use vibeftp_core::types::{Bookmark, Kept, Protocol, Site};
+use vibeftp_core::types::{AGENTS_FIELD, AGENTS_LEVELS, Bookmark, Kept, Protocol, Site};
 
 const PARALLEL: [u8; 7] = [0, 1, 2, 3, 4, 6, 8];
 
@@ -286,6 +286,7 @@ impl App {
         ui.set_sm_key(site.key_path.as_str().into());
         ui.set_sm_mode(if site.ftp_mode == "active" { 1 } else { 0 });
         ui.set_sm_parallel(PARALLEL.iter().position(|&p| p == site.parallel).unwrap_or(0) as i32);
+        ui.set_sm_agents(AGENTS_LEVELS.iter().position(|&l| l == site.agents()).unwrap_or(0) as i32);
         ui.set_sm_rpath(site.remote_path.as_str().into());
         ui.set_sm_lpath(site.local_path.as_str().into());
         ui.set_sm_busy(busy);
@@ -346,6 +347,12 @@ impl App {
             s.ftp_mode = picked.into();
         }
         s.parallel = PARALLEL.get(ui.get_sm_parallel().max(0) as usize).copied().unwrap_or(0);
+        // What scripts and AI agents may do with the site (VibeFTP-cli.exe): stored only once it
+        // is really changed, as the mode above, so a site that has none stays as it is (off).
+        let agents = AGENTS_LEVELS.get(ui.get_sm_agents().max(0) as usize).copied().unwrap_or("off");
+        if agents != s.agents() {
+            s.extra.insert(AGENTS_FIELD.into(), agents.into());
+        }
         s.remote_path = ui.get_sm_rpath().to_string();
         s.local_path = ui.get_sm_lpath().to_string();
         s

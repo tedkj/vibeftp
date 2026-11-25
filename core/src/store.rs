@@ -50,6 +50,68 @@ fn service() -> &'static str {
     SERVICE.get().map(String::as_str).unwrap_or("VibeFTP")
 }
 
+/// Live checks of the command line only (feature `dev-keychain`, which only VibeFTP's
+/// `dev-hooks` builds switch on; never in a shipped build): every secret is read from a plain
+/// file `<dir>\<service>\<site id>` instead of Windows' Credential Manager, and nothing can be
+/// saved or deleted there. Called before any secret is touched. True when the keychain now is
+/// that store (the caller refuses to go on otherwise).
+#[cfg(feature = "dev-keychain")]
+pub fn use_file_keychain(dir: &Path) -> bool {
+    use keyring_core::api::{CredentialApi, CredentialStore, CredentialStoreApi};
+    use std::collections::HashMap;
+    const VENDOR: &str = "vibeftp dev file keychain";
+    #[derive(Debug)]
+    struct Files(PathBuf);
+    #[derive(Debug)]
+    struct File(Option<PathBuf>, String, String);
+    impl CredentialApi for File {
+        fn set_secret(&self, _: &[u8]) -> keyring_core::Result<()> {
+            Err(keyring_core::Error::NotSupportedByStore("the dev keychain is read-only".into()))
+        }
+        fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
+            // A site id that is not one plain name is no file of this store.
+            match self.0.as_ref().map(fs::read) {
+                Some(Ok(b)) => Ok(b),
+                _ => Err(keyring_core::Error::NoEntry),
+            }
+        }
+        fn delete_credential(&self) -> keyring_core::Result<()> {
+            Err(keyring_core::Error::NotSupportedByStore("the dev keychain is read-only".into()))
+        }
+        fn get_credential(&self) -> keyring_core::Result<Option<Arc<keyring_core::Credential>>> {
+            Ok(None)
+        }
+        fn get_specifiers(&self) -> Option<(String, String)> {
+            Some((self.1.clone(), self.2.clone()))
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+    impl CredentialStoreApi for Files {
+        fn vendor(&self) -> String {
+            VENDOR.into()
+        }
+        fn id(&self) -> String {
+            self.0.display().to_string()
+        }
+        fn build(&self, service: &str, user: &str, _: Option<&HashMap<&str, &str>>) -> keyring_core::Result<keyring_core::Entry> {
+            let plain = |s: &str| !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && s != "." && s != "..";
+            let path = (plain(service) && plain(user)).then(|| self.0.join(service).join(user));
+            Ok(keyring_core::Entry::new_with_credential(Arc::new(File(path, service.into(), user.into()))))
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+    // The platform store is set up first (keyring's own, once), then replaced: keyring never
+    // sets it again.
+    let _ = keyring::Entry::store_status();
+    let store: Arc<CredentialStore> = Arc::new(Files(dir.to_path_buf()));
+    keyring_core::set_default_store(store);
+    keyring_core::get_default_store().is_some_and(|s| s.vendor() == VENDOR)
+}
+
 /// What an edit or delete of a site that is only there as an entry this build cannot read gets.
 pub const UNREADABLE_SITE: &str = "That site was changed in a way this VibeFTP can't read (by a newer VibeFTP, or a hand edit); it is kept as it is";
 

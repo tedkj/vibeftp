@@ -73,6 +73,13 @@ fn wrote_to(i: &Inner, dir: &str, name: Option<Entry>) {
     }
 }
 
+/// Where an FTP download writes (`super::Dst`, owned to go into the blocking work): the window's
+/// path and whether it is made new, or the command line's own file.
+enum Out {
+    Path(std::path::PathBuf, bool),
+    File(std::fs::File),
+}
+
 struct Inner {
     ftp: RustlsFtpStream,
     /// None = untested, Some(true) = server speaks MLSD.
@@ -334,6 +341,13 @@ impl FtpConn {
         self.with(move |i| list_in(i, &path, false)).await
     }
 
+    /// `list` held to `budget`: the bytes of the listing's lines, names and paths together (the
+    /// command line's route; past it `AppError::ListTooBig`). The window never calls it.
+    pub async fn list_bounded(&self, path: &str, budget: usize) -> Result<Vec<Entry>> {
+        let path = path.to_string();
+        self.with(move |i| list_in_bounded(i, &path, false, Some(budget))).await
+    }
+
     /// `list` for callers that treat a missing name as absent: a listing the server cut
     /// short is an error here, not a partial answer.
     pub async fn list_complete(&self, path: &str) -> Result<Vec<Entry>> {
@@ -463,9 +477,20 @@ impl FtpConn {
         seen: Seen,
         ctx: &Ctx,
     ) -> Result<()> {
+        self.download_to(remote, Out::Path(local.to_path_buf(), fresh), offset, expected, seen, ctx).await
+    }
+
+    /// The command line's download into a file it opened itself, by handle (`super::Dst::File`):
+    /// the same commands, checks and length rule as `download_file`; the window never calls it.
+    pub async fn download_into(&self, remote: &str, file: std::fs::File, offset: u64, expected: Option<u64>, seen: Seen, ctx: &Ctx) -> Result<()> {
+        self.download_to(remote, Out::File(file), offset, expected, seen, ctx).await
+    }
+
+    /// `download_file` into either kind of destination: the window's path, opened by name exactly
+    /// as before, or the command line's own file.
+    async fn download_to(&self, remote: &str, out: Out, offset: u64, expected: Option<u64>, seen: Seen, ctx: &Ctx) -> Result<()> {
         let (dir, name) = split_remote(remote);
         let full = remote.to_string();
-        let local = local.to_path_buf();
         let (waiting, ctx) = (ctx, ctx.clone());
         self.with_ctx(waiting, move |i| {
             ctx.check()?;
@@ -502,7 +527,9 @@ impl FtpConn {
             let mut stream = match i.ftp.retr_as_stream(&name) {
                 Ok(s) => s,
                 // REST refused (small embedded servers): the local file is ours, fetch it whole.
-                Err(FtpError::UnexpectedResponse(r)) if offset > 0 && r.status != Status::NotAvailable => {
+                // Not the command line's own file: its part is never cut back here (it starts
+                // that file again under a new name itself).
+                Err(FtpError::UnexpectedResponse(r)) if offset > 0 && r.status != Status::NotAvailable && matches!(out, Out::Path(..)) => {
                     log::warn!(target: "vibeftp", "{name}: the server will not resume ({}); downloading it whole", reply_text(&r));
                     offset = 0;
                     i.ftp.retr_as_stream(&name)?
@@ -515,34 +542,47 @@ impl FtpConn {
             // intact until data actually flows. REST was consumed by RETR either way.
             // An existing file is never written from zero here, only an overwrite's part file
             // (`Remote::download_over`).
-            let mut opts = std::fs::OpenOptions::new();
-            if fresh && offset == 0 {
-                opts.write(true).create_new(true);
-            } else {
-                opts.write(true).create(true).append(offset > 0).truncate(offset == 0);
-            }
-            let opened = opts.open(&local).map_err(AppError::from);
-            let mut out = match opened {
-                Ok(f) => f,
-                Err(e) => {
-                    drop(stream); // closes the data socket and reads the transfer reply
-                    return Err(e);
+            let (mut out, key) = match out {
+                Out::Path(local, fresh) => {
+                    let mut opts = std::fs::OpenOptions::new();
+                    if fresh && offset == 0 {
+                        opts.write(true).create_new(true);
+                    } else {
+                        opts.write(true).create(true).append(offset > 0).truncate(offset == 0);
+                    }
+                    let opened = opts.open(&local).map_err(AppError::from);
+                    let out = match opened {
+                        Ok(f) => f,
+                        Err(e) => {
+                            drop(stream); // closes the data socket and reads the transfer reply
+                            return Err(e);
+                        }
+                    };
+                    if offset > 0 {
+                        // The offset came from a listing taken before the conflict prompt (or the
+                        // outage): appending behind a file that changed meanwhile would splice.
+                        let len = out.metadata().map(|m| m.len()).unwrap_or(offset);
+                        if len != offset {
+                            drop(stream);
+                            return Err(AppError::Msg(format!(
+                                "{name}: the local file changed while waiting ({len} bytes now, resume expected {offset})"
+                            )));
+                        }
+                    }
+                    // From here on the destination is being written: a retry must resume, not re-ask.
+                    super::mark_downloaded(&local, &ctx.host_url);
+                    (out, local.to_string_lossy().to_string())
                 }
+                // The caller's own file (it marks it itself), at its length.
+                Out::File(file) => match super::file_at(file, offset, &full) {
+                    Ok(f) => (f, ctx.id.clone()),
+                    Err(e) => {
+                        drop(stream);
+                        return Err(e);
+                    }
+                },
             };
-            if offset > 0 {
-                // The offset came from a listing taken before the conflict prompt (or the
-                // outage): appending behind a file that changed meanwhile would splice.
-                let len = out.metadata().map(|m| m.len()).unwrap_or(offset);
-                if len != offset {
-                    drop(stream);
-                    return Err(AppError::Msg(format!(
-                        "{name}: the local file changed while waiting ({len} bytes now, resume expected {offset})"
-                    )));
-                }
-            }
-            // From here on the destination is being written: a retry must resume, not re-ask.
-            super::mark_downloaded(&local, &ctx.host_url);
-            ctx.begin(local.to_string_lossy().to_string(), offset);
+            ctx.begin(key, offset);
             *ctx.source.lock().unwrap() = Some((reported.unwrap_or(0), modified));
             (ctx.report)(&full, offset, total);
             let mut buf = vec![0u8; CHUNK];
@@ -1469,6 +1509,21 @@ fn is_unsupported(e: &FtpError) -> bool {
 /// `strict`: a listing the server cut short is an error (for callers that read a missing
 /// name as "absent"); otherwise it is returned as far as it goes, with a warning.
 fn list_in(i: &mut Inner, path: &str, strict: bool) -> Result<Vec<Entry>> {
+    list_in_bounded(i, path, strict, None)
+}
+
+/// `list_in`, its lines, names and paths together held to `budget` bytes when one is given (the
+/// command line's: an entry's path repeats its folder's, so a deep folder of many names costs far
+/// more than its listing's text); `None`: the window's, unchanged.
+fn list_in_bounded(i: &mut Inner, path: &str, strict: bool, budget: Option<usize>) -> Result<Vec<Entry>> {
+    let mut spent = 0usize;
+    let mut spend = |n: usize, dir: &str| -> Result<()> {
+        spent = spent.saturating_add(n);
+        match budget {
+            Some(b) if spent > b => Err(AppError::ListTooBig(dir.to_string())),
+            _ => Ok(()),
+        }
+    };
     i.ftp.cwd(path)?;
     let dir = match i.ftp.pwd() {
         Ok(p) => unquote_pwd(p),
@@ -1507,6 +1562,7 @@ fn list_in(i: &mut Inner, path: &str, strict: bool) -> Result<Vec<Entry>> {
         Some(lines) => {
             for l in lines {
                 let Some((l, link)) = mlsd_line(&l) else { continue };
+                spend(2 * l.len(), &dir)?;
                 match ListParser::parse_mlsd(&l) {
                     Ok(f) => rows.push((l, f, true, link)),
                     Err(_) => unparsed += 1,
@@ -1551,6 +1607,7 @@ fn list_in(i: &mut Inner, path: &str, strict: bool) -> Result<Vec<Entry>> {
                 }
                 // POSIX or DOS rows only: suppaftp's last-resort MLST parser would turn any
                 // other line into a file named after the whole line.
+                spend(2 * l.len(), &dir)?;
                 match ListParser::parse_posix(&acl_free(&l)).or_else(|_| ListParser::parse_dos(&dos_two_digit_year(&l))) {
                     Ok(f) => rows.push((l, f, false, false)),
                     Err(_) => unparsed += 1,
@@ -1602,8 +1659,10 @@ fn list_in(i: &mut Inner, path: &str, strict: bool) -> Result<Vec<Entry>> {
         } else {
             Some(posix_mode(&line).unwrap_or_else(|| mode_of(&f)))
         };
+        let path = join_remote(&dir, &name);
+        spend(path.len() + name.len(), &dir)?;
         out.push(Entry {
-            path: join_remote(&dir, &name),
+            path,
             name,
             is_dir,
             is_link: link || f.is_symlink(),

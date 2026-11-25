@@ -163,6 +163,7 @@ export component AppWindow inherits Window {
     in-out property <string> sm-key;
     in-out property <int> sm-mode;
     in-out property <int> sm-parallel;
+    in-out property <int> sm-agents;
     in-out property <string> sm-rpath;
     in-out property <string> sm-lpath;
     in property <bool> sm-dirty;
@@ -540,6 +541,7 @@ export component AppWindow inherits Window {
         f-key <=> root.sm-key;
         f-mode <=> root.sm-mode;
         f-parallel <=> root.sm-parallel;
+        f-agents <=> root.sm-agents;
         f-rpath <=> root.sm-rpath;
         f-lpath <=> root.sm-lpath;
         dirty: root.sm-dirty;

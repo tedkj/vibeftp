@@ -22,6 +22,13 @@ suppaftp = { version = "12.2.1", features = ["rustls-aws-lc-rs"] }
 webpki-roots = "1.0.9"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 log = { version = "0.4", features = ["std"] }
+# Live checks of the command line only (feature dev-keychain): a read-only keychain of plain files
+# in the dev home, so a dev build never reads Windows' Credential Manager (store::use_file_keychain).
+keyring-core = { version = "1.0.1", optional = true }
+
+[features]
+# Only VibeFTP's dev-hooks builds switch it on; never in a shipped build.
+dev-keychain = ["dep:keyring-core"]
 
 # Windows' own rating of a file type before a remote file goes to its default app
 # (AssocIsDangerous, review SNA2).

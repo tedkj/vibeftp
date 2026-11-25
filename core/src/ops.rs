@@ -40,6 +40,10 @@ pub struct Core {
     /// The session folders whose live marker this engine holds, with the open marker. One engine
     /// per process, living as long as it: held until the process ends (RVA5-1).
     live: Mutex<Vec<(PathBuf, std::fs::File)>>,
+    /// Whether `connect` gives an old SSH pin (no key type) the key type of the same key, a write
+    /// of known_hosts.json (C1-F06-1). On for the window; the command line, which writes none of
+    /// the window's files, switches it off (`keep_pins_as_they_are`).
+    upgrade_pins: AtomicBool,
 }
 
 /// (length, modified ms) of a local file.
@@ -144,7 +148,15 @@ impl Core {
             uploading: Default::default(),
             writing: Default::default(),
             live: Default::default(),
+            upgrade_pins: AtomicBool::new(true),
         })
+    }
+
+    /// The command line's engine: `connect` never rewrites a pin (an old SSH pin stays in its old
+    /// form, to be upgraded by the window's next connect), so nothing in the config folder is
+    /// written and the window's `store.lock` is never taken. The window never calls it.
+    pub fn keep_pins_as_they_are(&self) {
+        self.upgrade_pins.store(false, Ordering::Relaxed);
     }
 
     fn session(&self, id: &str) -> Result<Arc<Session>> {
@@ -380,10 +392,13 @@ pub async fn connect(
     site: Site,
     password: Option<String>,
 ) -> Result<ConnectResult> {
+    // The session's id first: the secret is remembered for masking under it (`logger::hide`).
+    let id = new_id("sess", state);
     let (password, known) = {
         let (dir, host) = (state.paths.config.clone(), state.host.clone());
         let site = site.clone();
-        tokio::task::spawn_blocking(move || -> Result<(String, Option<String>)> {
+        let owner = id.clone();
+        let got = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>)> {
             let store = store(&dir, &host)?;
             // A key without a passphrase has nothing in the keychain (C1-F10-8).
             let key_site = site.protocol == Protocol::Sftp && !site.key_path.is_empty();
@@ -413,6 +428,8 @@ pub async fn connect(
                     _ => String::new(),
                 },
             };
+            // From here on every log line and error text masks it (a server that echoes it back).
+            crate::logger::hide(&owner, &password);
             let known = match site.protocol {
                 Protocol::Sftp => store.known_host(&site.host, site.port)?,
                 Protocol::Ftps => store.known_cert(&site.host, site.port)?,
@@ -421,17 +438,31 @@ pub async fn connect(
             Ok((password, known))
         })
         .await
-        .map_err(|e| AppError::Msg(e.to_string()))??
+        .map_err(|e| AppError::Msg(e.to_string()))
+        .and_then(|r| r);
+        match got {
+            Ok(x) => x,
+            Err(e) => {
+                // Nothing was sent; the secret is not kept past this error.
+                crate::logger::forget(&id);
+                return Err(e);
+            }
+        }
     };
-    let id = new_id("sess", state);
     // An unknown or changed SSH host key (FTPS certificate) comes back as an error carrying
     // the fingerprint; the UI confirms it and calls `trust_host_key` (`trust_certificate`),
-    // then retries.
-    let (session, cwd, fingerprint) =
-        Session::open(state.host.clone(), id.clone(), site.clone(), password, known.clone()).await?;
+    // then retries. A failed login's secret stays masked a minute, while its error is shown.
+    let (session, cwd, fingerprint) = match Session::open(state.host.clone(), id.clone(), site.clone(), password, known.clone()).await {
+        Ok(x) => x,
+        Err(e) => {
+            crate::logger::linger(&id, Duration::from_secs(60));
+            return Err(e);
+        }
+    };
     // Pins from before the key algorithm was stored get it on their first matching connect,
     // so later connects ask for that key type first (C1-F06-1).
     if let (Protocol::Sftp, Some(pin), Some(entry)) = (&site.protocol, known, fingerprint)
+        && state.upgrade_pins.load(Ordering::Relaxed)
         && crate::protocol::sftp::pin_needs_upgrade(&pin, &entry)
     {
         let (dir, events, host, port) = (state.paths.config.clone(), state.host.clone(), site.host.clone(), site.port);
@@ -487,6 +518,8 @@ pub async fn disconnect(state: &Core, session: String) -> Result<Vec<EditChanged
     if let Some(s) = s {
         s.close().await;
     }
+    // The session's secret is no longer masked for (it is gone from memory too).
+    crate::logger::forget(&session);
     Ok(kept)
 }
 
@@ -1000,6 +1033,78 @@ pub async fn remote_list(
     let mut entries = s.browse(|r, _| {
         let p = path.clone();
         async move { r.list(&p).await }
+    }).await?;
+    sort_entries(&mut entries);
+    Ok(entries)
+}
+
+/// What is at `path` on the server now (the browse link's `stat`): None when nothing is. For the
+/// command line's `get`, which must know a file from a folder before it walks or reads; the
+/// window never calls it.
+pub async fn remote_stat(state: &Core, session: String, path: String) -> Result<Option<Entry>> {
+    let s = state.session(&session)?;
+    s.browse(|r, _| {
+        let p = path.clone();
+        async move { r.stat(&p).await }
+    })
+    .await
+}
+
+/// The command line's download of one server file into `file`, a file it made itself by handle
+/// inside a folder it holds (VibeFTP-cli.exe `get`): read on a link of the session's pool
+/// (`Remote::download_into`: the window's reads, checks and length rule; nothing opened, made or
+/// marked by name here), from `offset` (the file's length now; `source`: the server file's
+/// (size, modified) it was proved against, else `SourceChanged` and nothing written). `cancel`
+/// ends it at the next chunk; `report` hears (path, bytes done, total). No retry and no conflict
+/// question: a dropped link is the caller's error to report. The window never calls it.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_into(
+    state: &Core,
+    session: String,
+    remote: String,
+    file: std::fs::File,
+    offset: u64,
+    expected: Option<u64>,
+    source: Option<(u64, u64)>,
+    cancel: Arc<AtomicBool>,
+    report: crate::protocol::ReportFn,
+) -> Result<()> {
+    let sess = state.session(&session)?;
+    let ctx = Ctx {
+        id: new_id("cli", state),
+        direction: "download",
+        cancel,
+        report,
+        policy: Arc::new(Mutex::new(Policy::Skip)),
+        // Never asked here (no existing destination is ever looked at); a question would end it.
+        ask: Arc::new(|_| Box::pin(async { Decision { action: Action::Cancel, all: false } })),
+        conflict_seq: Arc::new(AtomicU32::new(0)),
+        done: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        inflight: Arc::new(Mutex::new(None)),
+        skipped: Arc::new(Mutex::new(Vec::new())),
+        source: Arc::new(Mutex::new(None)),
+        answers: Arc::new(Mutex::new(HashMap::new())),
+        created: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        walked: Arc::new(Tally::default()),
+        host_url: String::new(),
+        part: Default::default(),
+    };
+    let lease = sess.lease().await?;
+    let r = lease.remote.download_into(&remote, file, offset, expected, crate::protocol::Seen { source }, &ctx).await;
+    if lease.remote.is_dead() {
+        lease.mark_stale();
+    }
+    r
+}
+
+/// `remote_list` held to `budget` bytes of the listing's lines, names and paths together
+/// (`Remote::list_bounded`; past it `AppError::ListTooBig`): the command line's listings. The
+/// window never calls it.
+pub async fn remote_list_bounded(state: &Core, session: String, path: String, budget: usize) -> Result<Vec<Entry>> {
+    let s = state.session(&session)?;
+    let mut entries = s.browse(|r, _| {
+        let p = path.clone();
+        async move { r.list_bounded(&p, budget).await }
     }).await?;
     sort_entries(&mut entries);
     Ok(entries)

@@ -110,8 +110,9 @@ impl App {
                         discard = true;
                         continue;
                     }
+                    // Decided on the error, never on its shown text (masked against the secrets).
+                    let refusal = e.is_busy_refusal();
                     let msg = e.to_string();
-                    let refusal = ["is being uploaded right now", "is still being uploaded", "is already being opened"].iter().any(|p| msg.contains(p));
                     self.toast(msg, if refusal { ToastKind::Info } else { ToastKind::Error });
                     return;
                 }

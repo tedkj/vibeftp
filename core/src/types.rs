@@ -95,6 +95,28 @@ impl Site {
     }
 }
 
+/// The site's own field for what scripts and AI agents may do with it through VibeFTP-cli.exe,
+/// kept in `Site::extra` so an older VibeFTP carries it through every save unchanged.
+pub const AGENTS_FIELD: &str = "agents";
+
+/// The levels of `AGENTS_FIELD`, as stored: `off` (the default: the command line contacts
+/// nothing for this site), `look` (list and download), `change` (also changes, in a later
+/// release; for now the same as `look`).
+pub const AGENTS_LEVELS: [&str; 3] = ["off", "look", "change"];
+
+impl Site {
+    /// What scripts and AI agents may do with this site (`AGENTS_LEVELS`). Absent, or anything
+    /// else (a typo, a newer VibeFTP's word, a value that is not text), is `off`: only the person,
+    /// in the site manager, opens a site to agents.
+    pub fn agents(&self) -> &'static str {
+        match self.extra.get(AGENTS_FIELD).and_then(|v| v.as_str()) {
+            Some("look") => "look",
+            Some("change") => "change",
+            _ => "off",
+        }
+    }
+}
+
 impl Site {
     /// Transfers that may run at once (connections minus the browse slot).
     pub fn transfer_slots(&self) -> usize {

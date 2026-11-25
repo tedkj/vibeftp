@@ -26,6 +26,44 @@ which you can turn off in the menu, or when you ask) and getvibeware.com when yo
 signature before anything is installed. To check the installer's code signature during an update,
 Windows itself may fetch certificates from Windows Update and Certum (who issued the certificate).
 
+## From a script or an AI agent
+
+`VibeFTP-cli.exe` (built from `app/src/bin/vibeftp-cli.rs`; the installer does not ship it yet)
+is VibeFTP for scripts and AI agents: a console program that answers with one JSON document on
+stdout (exit code 0 done, 1 not done, 2 wrong command line), so `$x = & VibeFTP-cli.exe sites` in
+PowerShell waits for it and captures the answer. `VibeFTP-cli.exe help` describes every command,
+option, field and error code. It never opens a window or a dialog, never asks for administrator
+rights and never changes VibeFTP's settings or sites.
+
+It only reads, and only on sites you opened to it: each saved site has an **Agents** switch in
+the site manager (Off, Look, Change), and it is Off until you change it. A site that is off is
+refused before anything goes over the network. The command line connects only to sites VibeFTP
+saved, picked by their id or name; it never takes a host, a password or a key from the command
+line. The saved password stays in Windows Credential Manager and is read by VibeFTP's own engine,
+exactly as the window reads it; host keys and certificates are the ones you trusted in the window,
+and an unknown or changed one is refused (`needs_window`), never accepted.
+
+| Command | What it does |
+|---|---|
+| `help`, `version` | Every command, option and result field; the app, its version and the contract |
+| `sites [--private]` | The saved sites and their Agents switch (no network; the user name only with `--private`, never a password or a key file's path) |
+| `test <site> [--log]` | Logs in and out: does the saved login still work, is the server the one you trusted |
+| `ls <site> [<folder>]` | One folder, as the server pane lists it |
+| `tree <site> <folder> [--since 24h] [--depth 16]` | Everything below a folder, never into a link, with what changed since a time |
+| `get <site> <path>... --to <folder> [--resume] [--max-bytes 10G]` | Downloads into a folder on this PC, never replacing a file that is there |
+
+`get` writes only into an existing folder on this PC's own disks, through the folder's handle,
+one name at a time and never through a link; each file comes down into a temporary file and takes
+its name only when it is whole, and a file already there is left as it is. A server's file name
+that Windows would read as something else (a device, a stream, `desktop.ini`, a shortcut) is
+skipped, never renamed. `--resume` goes on only with a part file its own record lists, proved to
+be that file and the same server file. A login the server turns down rests that site for 30
+minutes (or until you save it again), so a script in a loop cannot lock your address out. An FTP
+site in active mode is refused unless `--passive`. A plain-FTP site sends its saved password
+unencrypted, exactly as the window does for that site. An error never carries the server's own
+words (only a kind and a reply code), and VibeFTP masks a saved password in every log line and
+error text, in the window too, should a server repeat it back.
+
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibeftp/releases). It installs for your

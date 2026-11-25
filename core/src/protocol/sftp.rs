@@ -204,6 +204,12 @@ async fn stat_on(sftp: &SftpSession, path: &str) -> Result<Option<Entry>> {
 /// A folder's entries (see `SftpConn::list`), read within `bounds`. The deadline covers all of
 /// it: the folder's name, the READDIR loop and the look behind every link (RINF-2).
 async fn list_on(sftp: &SftpSession, path: &str, bounds: &ListBounds) -> Result<Vec<Entry>> {
+    list_on_bounded(sftp, path, bounds, None).await
+}
+
+/// `list_on`, its names and paths together held to `budget` bytes when one is given (the command
+/// line's: an entry's path repeats its folder's); `None`: the window's, unchanged.
+async fn list_on_bounded(sftp: &SftpSession, path: &str, bounds: &ListBounds, budget: Option<usize>) -> Result<Vec<Entry>> {
     log::info!(target: "vibeftp", "SFTP ls {path}");
     let deadline = tokio::time::Instant::now() + bounds.deadline;
     let dir = match tokio::time::timeout_at(deadline, sftp.canonicalize(path)).await {
@@ -211,8 +217,13 @@ async fn list_on(sftp: &SftpSession, path: &str, bounds: &ListBounds) -> Result<
         Ok(r) => r.unwrap_or(path.to_string()),
     };
     let mut out = Vec::new();
+    let mut spent = 0usize;
     for (name, mut meta) in read_folder(sftp.raw(), &dir, bounds, deadline).await? {
         let full = join_remote(&dir, &name);
+        spent = spent.saturating_add(full.len() + 2 * name.len());
+        if budget.is_some_and(|b| spent > b) {
+            return Err(AppError::ListTooBig(dir.clone()));
+        }
         if is_special(&meta) {
             continue;
         }
@@ -664,6 +675,12 @@ impl SftpConn {
         list_on(&self.sftp, path, &LIST_BOUNDS).await
     }
 
+    /// `list` held to `budget` bytes of names and paths (the command line's route; past it
+    /// `AppError::ListTooBig`). The window never calls it.
+    pub async fn list_bounded(&self, path: &str, budget: usize) -> Result<Vec<Entry>> {
+        list_on_bounded(&self.sftp, path, &LIST_BOUNDS, Some(budget)).await
+    }
+
     pub async fn stat(&self, path: &str) -> Result<Option<Entry>> {
         stat_on(&self.sftp, path).await
     }
@@ -730,6 +747,12 @@ impl SftpConn {
         Self::download_on(&self.sftp, remote, local, offset, expected, fresh, seen, ctx).await
     }
 
+    /// The command line's download into a file it opened itself, by handle (`super::Dst::File`):
+    /// the same read, checks and length rule as `download_file`; the window never calls it.
+    pub async fn download_into(&self, remote: &str, file: std::fs::File, offset: u64, expected: Option<u64>, seen: Seen, ctx: &Ctx) -> Result<()> {
+        Self::download_to(&self.sftp, remote, super::Dst::File(file), offset, expected, seen, ctx).await
+    }
+
     /// `download_file` on the session (the tests' in-memory server has no SSH around it).
     #[allow(clippy::too_many_arguments)]
     async fn download_on(
@@ -739,6 +762,20 @@ impl SftpConn {
         offset: u64,
         expected: Option<u64>,
         fresh: bool,
+        seen: Seen,
+        ctx: &Ctx,
+    ) -> Result<()> {
+        Self::download_to(sftp, remote, super::Dst::Path { local, fresh }, offset, expected, seen, ctx).await
+    }
+
+    /// `download_on` into either kind of destination (`super::Dst`): the window's path, opened
+    /// here by name exactly as before, or the command line's file, opened by the caller.
+    async fn download_to(
+        sftp: &SftpSession,
+        remote: &str,
+        dst: super::Dst<'_>,
+        offset: u64,
+        expected: Option<u64>,
         seen: Seen,
         ctx: &Ctx,
     ) -> Result<()> {
@@ -767,29 +804,43 @@ impl SftpConn {
             return Err(AppError::SourceChanged { name: split_remote(remote).1, size: reported, modified });
         }
         let total = reported.or(expected);
-        let mut dst = if offset > 0 {
-            src.seek(SeekFrom::Start(offset)).await.map_err(sftp_io)?;
-            let f = tokio::fs::OpenOptions::new().append(true).open(local).await?;
-            // The offset came from a listing taken before the conflict prompt (or the
-            // outage): appending behind a file that changed meanwhile would splice.
-            let len = f.metadata().await.map(|m| m.len()).unwrap_or(offset);
-            if len != offset {
-                let _ = src.shutdown().await;
-                let name = split_remote(remote).1;
-                return Err(AppError::Msg(format!(
-                    "{name}: the local file changed while waiting ({len} bytes now, resume expected {offset})"
-                )));
+        let (mut dst, key) = match dst {
+            super::Dst::Path { local, fresh } => {
+                let f = if offset > 0 {
+                    src.seek(SeekFrom::Start(offset)).await.map_err(sftp_io)?;
+                    let f = tokio::fs::OpenOptions::new().append(true).open(local).await?;
+                    // The offset came from a listing taken before the conflict prompt (or the
+                    // outage): appending behind a file that changed meanwhile would splice.
+                    let len = f.metadata().await.map(|m| m.len()).unwrap_or(offset);
+                    if len != offset {
+                        let _ = src.shutdown().await;
+                        let name = split_remote(remote).1;
+                        return Err(AppError::Msg(format!(
+                            "{name}: the local file changed while waiting ({len} bytes now, resume expected {offset})"
+                        )));
+                    }
+                    f
+                } else if fresh {
+                    tokio::fs::OpenOptions::new().write(true).create_new(true).open(local).await?
+                } else {
+                    // Also an overwrite's part file (`Remote::download_over`, which holds it open).
+                    tokio::fs::File::create(local).await?
+                };
+                // Marked before any byte lands: a retry that finds the file complete never writes again.
+                super::mark_downloaded_off(local, &ctx.host_url).await;
+                (f, local.to_string_lossy().to_string())
             }
-            f
-        } else if fresh {
-            tokio::fs::OpenOptions::new().write(true).create_new(true).open(local).await?
-        } else {
-            // Also an overwrite's part file (`Remote::download_over`, which holds it open).
-            tokio::fs::File::create(local).await?
+            // The caller's own file (it marks it itself): written from `offset`, which must be its
+            // length now, or nothing is read.
+            super::Dst::File(file) => {
+                let f = super::file_at(file, offset, remote)?;
+                if offset > 0 {
+                    src.seek(SeekFrom::Start(offset)).await.map_err(sftp_io)?;
+                }
+                (tokio::fs::File::from_std(f), ctx.id.clone())
+            }
         };
-        // Marked before any byte lands: a retry that finds the file complete never writes again.
-        super::mark_downloaded_off(local, &ctx.host_url).await;
-        ctx.begin(local.to_string_lossy().to_string(), offset);
+        ctx.begin(key, offset);
         *ctx.source.lock().unwrap() = Some((reported.unwrap_or(0), modified));
         (ctx.report)(remote, offset, total);
         let mut buf = vec![0u8; CHUNK];
