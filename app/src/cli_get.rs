@@ -20,8 +20,8 @@
 //! folder that turns out to answer to another's short (8.3) name is skipped (`short_name`). A
 //! remote name is used only when it passes the guard's name rule (`check_new_name`: no separator,
 //! `..`, drive letter, stream, reserved device name, trailing dot or space, control character, and
-//! no shell file such as desktop.ini, .url, .lnk, .library-ms, .scf, .searchConnector-ms or
-//! autorun.inf, and here `.website` and `.pif` too) and the engine's (`safe_name`: nothing
+//! no shell file such as desktop.ini, .url, .website, .lnk, .pif, .library-ms, .scf,
+//! .searchConnector-ms or autorun.inf) and the engine's (`safe_name`: nothing
 //! lossily decoded); a name that fails is skipped with its reason, never changed into another name. Two names that differ only by case are one
 //! name here: the second is skipped (`case_twin`).
 //!
@@ -634,17 +634,10 @@ impl Rows {
     }
 }
 
-/// Shell files beyond the shared guard's list (`shell_file`): `.website` (a pinned site, which
-/// Explorer reads like a `.url`) and `.pif` (a program's shortcut). An app-side check until the
-/// kit's own list has them.
-const SHELL_EXTRA: [&str; 2] = ["website", "pif"];
-
-/// Why a remote name is not taken here: the guard's name rule, the two shell files beyond its list,
-/// then the engine's rule (nothing lossily decoded). None: taken.
+/// Why a remote name is not taken here: the guard's name rule (its shell files include `.website`
+/// and `.pif`), then the engine's rule (nothing lossily decoded). None: taken.
 fn name_refused(name: &str) -> Option<&'static str> {
-    let ext = name.trim_end_matches(['.', ' ']).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match guard::check_new_name(OsStr::new(name)) {
-        Ok(()) if ext.as_deref().is_some_and(|e| SHELL_EXTRA.contains(&e)) => Some("shell_file"),
         Ok(()) if vibeftp_core::protocol::safe_name(name) => None,
         Ok(()) => Some("odd_name"),
         Err(guard::Refusal::ShellFile) => Some("shell_file"),
@@ -896,7 +889,7 @@ pub(crate) fn mapped_parts(c: &guard::Checked) -> Option<(PathBuf, Vec<OsString>
     // The letter's server must be one this logon session has a drive letter mapped to (Windows'
     // own table, `guard::session_servers`), decided BEFORE anything is opened: a letter another
     // program of the account defined onto a share (DefineDosDevice) is no drive the person mapped.
-    let server = letter_server(&dos_target(v[4])?)?;
+    let server = letter_server(&String::from_utf16_lossy(&guard::dos_target(v[4])?))?;
     if !guard::session_servers().iter().any(|s| s.eq_ignore_ascii_case(&server)) {
         return None;
     }
@@ -914,19 +907,9 @@ fn remote_letter(l: u16) -> bool {
     if unsafe { GetDriveTypeW(root.as_ptr()) } == 4 {
         return true;
     }
-    let t = dos_target(l).unwrap_or_default().to_ascii_lowercase();
+    // Its first target in this logon session's drive table (`guard::dos_target`, read locally).
+    let t = guard::dos_target(l).map(|t| String::from_utf16_lossy(&t)).unwrap_or_default().to_ascii_lowercase();
     t.starts_with(r"\??\unc\") || t.starts_with(r"\device\mup\") || t.contains("redirector")
-}
-
-/// A drive letter's first target in Windows' drive table of this logon session (`QueryDosDeviceW`,
-/// read locally, nothing contacted).
-fn dos_target(l: u16) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [l, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    (n > 0).then(|| String::from_utf16_lossy(&buf[..n.min(buf.len())]).split('\0').next().unwrap_or("").to_string())
 }
 
 /// The server a drive's device name leads to: `\??\UNC\server\share`, a redirector's
@@ -1148,7 +1131,9 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     // The destination, judged and walked before anything is sent.
     let given = Path::new(&a.to);
     let c = guard::check_path(given, &svc.cwd, &guard::NoPlaces).map_err(|r| core::path_refusal(app, "--to", given, r))?;
-    if guard::inside_by_text(c.as_path(), off_pc) {
+    // Inside an own folder off this PC (a profile kept on a server): refused by its text alone,
+    // nothing there opened (`guard::inside_by_share`: any share spelling of that folder counts).
+    if svc.inside_own_off_pc(c.as_path(), off_pc) {
         return Err(core::role_refusal(app, PathRole::Destination, "--to", given, guard::Refusal::OwnFolder));
     }
     guard::check_output_folder(&c, &call.world.protected, &*svc.probe).map_err(|r| core::role_refusal(app, PathRole::Destination, "--to", given, r))?;

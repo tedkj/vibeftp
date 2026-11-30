@@ -44,7 +44,7 @@
 #![allow(clippy::result_large_err)]
 
 use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, Type, Usage};
-use crate::cli_guard::{self as guard, Checked, Protected};
+use crate::cli_guard::{self as guard, Checked};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -95,8 +95,9 @@ const LS_LIMIT_MAX: u64 = 250_000;
 /// `sites`: listed by default and at most.
 const SITES_LIMIT: u64 = 1000;
 const SITES_LIMIT_MAX: u64 = 10_000;
-/// The state words of the command line's own folders not on this PC.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
+/// The state word of a command that needs one of the command line's own folders that is not on
+/// this PC (core's word).
+use core::PROFILE_OFF_PC;
 
 /// An object in the order written.
 macro_rules! obj {
@@ -361,7 +362,7 @@ const START: Cmd = Cmd {
 
 const STATUS: Cmd = Cmd {
     examples: &["status 20261130-140000-3fa2"],
-    result: "summary (made again from the numbers: it never names a site, a host or a path), state, run, command, phase, progress, outcome (as start says, rebuilt from the run file with every field checked; nothing else of the file is printed), error { code, message, state } when the run ended with one (io, state ended_unfinished: its process ended before it finished), stale, quiet_ms (how long a going run's file has not been rewritten), settled (true when status found the run's process gone and settled the run as failed first; runs and stop do the same), source: \"file\" when a path was given. A file that is not a VibeFTP run file is refused (state not_run_file).",
+    result: "summary (made again from the numbers: it never names a site, a host or a path), state, run, command, phase, progress, outcome (as start says, rebuilt from the run file with every field checked; nothing else of the file is printed), error { code, message, state } when the run ended with one (io, state ended_unfinished: its process ended before it finished), stale, quiet_ms (how long a going run's file has not been rewritten), settled (true when status found the run's process gone and settled the run as failed first; runs and stop do the same), source: \"file\" when a path was given. A run that ended but whose last save did not land is answered in the state it ended in, and its summary says the numbers are from the save before (runs says the same). A file that is not a VibeFTP run file is refused (state not_run_file).",
     ..core::STATUS
 };
 
@@ -808,6 +809,9 @@ pub struct Services {
     pub spawn: SpawnFn,
     /// Whether a process (pid, start) still runs (`cli_runs::process_alive`).
     pub alive: Box<dyn Fn(u32, Option<i64>) -> bool>,
+    /// This logon session's drive table (`guard::dos_target`), for judging a path against the own
+    /// folders off this PC by text (`inside_own_off_pc`); the tests hand in a fake table.
+    pub drive_table: Box<dyn Fn(u16) -> Option<Vec<u16>>>,
 }
 
 impl Services {
@@ -830,12 +834,25 @@ impl Services {
             now_ms: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
             spawn: Box::new(crate::cli_runs::spawn_detached),
             alive: Box::new(crate::cli_runs::process_alive),
+            drive_table: Box::new(guard::dos_target),
         }
     }
 
     /// The app's own folders (and the dev home).
     pub(crate) fn own(&self) -> Vec<PathBuf> {
         [self.paths.config.clone(), self.paths.local_data.clone()].into_iter().chain(self.dev_home.clone()).filter(|p| !p.as_os_str().is_empty()).collect()
+    }
+
+    /// Whether a judged path is inside one of the own folders that are NOT on this PC (a profile
+    /// kept on a server), by its text alone (`guard::inside_by_share_with` on this session's drive
+    /// table): such a folder is never opened, so a path there is refused before anything reads it.
+    pub(crate) fn inside_own_off_pc(&self, path: &Path, off_pc: &[PathBuf]) -> bool {
+        guard::inside_by_share_with(path, off_pc, &*self.drive_table)
+    }
+
+    /// The own folders that are not on this PC (`guard::split_on_pc`).
+    pub(crate) fn own_off_pc(&self) -> Vec<PathBuf> {
+        guard::split_on_pc(&self.own()).1
     }
 }
 
@@ -909,32 +926,15 @@ pub(crate) fn run_stop() -> bool {
 /// The document's text and the exit code for these arguments (`cli_core::execute`): 0 did
 /// everything asked, 1 did not, 2 the line was wrong.
 pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
-    let (on_pc, off_pc) = own_split(svc);
-    let protected = Protected::new(on_pc, svc.protect_system);
-    // An own folder off this PC (a profile kept on a server) is never opened: an output inside it
-    // is refused by its text, before core opens anything.
-    if !off_pc.is_empty()
-        && let Ok(p) = core::parse(&APP, args)
-        && let Some(v) = p.text("--out")
-        && guard::check_path(Path::new(v), &svc.cwd, &guard::NoPlaces).is_ok_and(|c| guard::inside_by_text(c.as_path(), &off_pc))
-    {
-        let f = core::file_refusal(&APP, "--out", &[".json"], Path::new(v), guard::Refusal::OwnFolder);
-        return (core::render::<()>(&APP, svc.elevated, Some(p.name()), None, Some(&f)), 1);
-    }
+    // The own folders on this PC are protected (the guard may open them to compare); one off this
+    // PC (a profile kept on a server) is never opened: an output file inside it (`--out`, also a
+    // started command's) is refused by its text, before core opens anything.
+    let (protected, off_pc) = guard::protected_on_pc(&svc.own(), svc.protect_system);
     let world = core::World { places: &guard::NoPlaces, probe: &*svc.probe, write: &guard::write_output, protected, elevated: svc.elevated, cwd: svc.cwd.clone() };
+    if let Some(refused) = core::off_pc_refusal_with(&APP, args, &world, &off_pc, &*svc.drive_table) {
+        return refused;
+    }
     core::execute(&APP, args, &world, line, |l: Line, call: &Call| body(l, call, svc, &off_pc))
-}
-
-/// The guard's walk of one own folder: from the drive down, each step looked at as itself, a
-/// junction judged by its target, nothing followed, any error but "not found" a refusal.
-fn walk_own(c: &Checked) -> Result<(), guard::WalkRefusal> {
-    guard::walk(c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }).map(|_| ())
-}
-
-/// The app's own folders split: on this PC (the guard may open them to compare), and not (never
-/// opened: compared by text only).
-pub(crate) fn own_split(svc: &Services) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    svc.own().into_iter().partition(|p| guard::check_path(p, Path::new(""), &guard::NoPlaces).is_ok_and(|c| matches!(walk_own(&c), Ok(()) | Err(guard::WalkRefusal::Missing { .. }))))
 }
 
 // ---------- the command line, typed ----------
@@ -1144,8 +1144,9 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
         return Outcome::fail(Failure::refused("This is a development build of VibeFTP-cli.exe without its dev home, so nothing was read or contacted.", state));
     }
     // The background runs live in VibeFTP's own runs folder (local data): one that is not on this
-    // PC is refused before anything there is opened.
-    if matches!(l, Line::Start(_) | Line::Detached { .. } | Line::Status(_) | Line::Stop(_) | Line::Runs(_)) && guard::inside_by_text(&svc.paths.local_data, off_pc) {
+    // PC is refused before anything there is opened. Keyed on that folder alone: a Roaming folder
+    // kept on a server (the settings) does not stop the runs, which never read it.
+    if matches!(l, Line::Start(_) | Line::Detached { .. } | Line::Status(_) | Line::Stop(_) | Line::Runs(_)) && off_pc.contains(&svc.paths.local_data) {
         return Outcome::fail(Failure::refused("VibeFTP's local data folder is not on this PC (a profile kept on a server), so no background run was looked at or started.", PROFILE_OFF_PC).with_path(&svc.paths.local_data));
     }
     let done = |r: Result<J, Failure>| match r {
@@ -1409,6 +1410,10 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
         // judged.
         let refused = || Failure::refused("The site's SSH key file is not a plain file on this PC or a mapped drive that the command line may hand to the engine, so nothing was sent.", "needs_window").with_detail("key_file").with_value(v);
         let c = guard::check_path(Path::new(&s.key_path), Path::new(""), &guard::NoPlaces).map_err(|_| refused())?;
+        // Inside one of VibeFTP's own folders that is not on this PC: never opened.
+        if svc.inside_own_off_pc(c.as_path(), &svc.own_off_pc()) {
+            return Err(Failure::refused("The site's SSH key file is inside VibeFTP's own folders, which are not on this PC (a profile kept on a server), so it was not opened and nothing was sent.", "own_folder").with_detail("key_file").with_value(v));
+        }
         // A dev-hooks build reads no file of the person's: its key file lies inside the dev home.
         if let Some(home) = &svc.dev_home
             && !guard::inside_by_text(c.as_path(), std::slice::from_ref(home))

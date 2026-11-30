@@ -138,6 +138,11 @@ impl cli_runs::Host for RunHost<'_> {
     }
     fn read(&self, path: &Path, cap: u64, what: &'static str) -> Result<Vec<u8>, Failure> {
         let c = guard::check_path(path, &self.svc.cwd, &guard::NoPlaces).map_err(|r| core::path_refusal(&APP, what, path, r))?;
+        // A run file inside one of VibeFTP's own folders that is not on this PC (`status <file>`
+        // with the profile kept on a server): refused by its text, never opened.
+        if self.svc.inside_own_off_pc(c.as_path(), &self.svc.own_off_pc()) {
+            return Err(core::path_refusal(&APP, what, path, guard::Refusal::OwnFolder));
+        }
         read_input(&c, cap)
     }
     fn check_output(&self, path: &Path) -> Result<(), Failure> {
@@ -191,10 +196,17 @@ fn shown_place(p: &Path, svc: &Services) -> PathBuf {
 }
 
 /// A run file's place as a copy takes it over or the module reads a recorded one: the path rule,
-/// then the output rule (a file there allowed), except the runs folder's own `<id>.json`.
+/// then the output rule (a file there allowed), except the runs folder's own `<id>.json`. Inside
+/// one of VibeFTP's own folders that is not on this PC (a profile kept on a server) it is refused
+/// by its text alone (`guard::inside_by_share`), as core refuses `--out` there, so a `_detached`
+/// line or a recorded place never opens or writes one.
 fn run_file_place(p: &Path, svc: &Services) -> Result<guard::Checked, Failure> {
     let refused = |r: guard::Refusal| core::file_refusal(&APP, "run file", &[".json"], p, r);
     let c = guard::check_path(p, &svc.cwd, &guard::NoPlaces).map_err(refused)?;
+    let (protected, off_pc) = guard::protected_on_pc(&svc.own(), svc.protect_system);
+    if svc.inside_own_off_pc(c.as_path(), &off_pc) {
+        return Err(refused(guard::Refusal::OwnFolder));
+    }
     let own_name = c.as_path().file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).is_some_and(cli_runs::is_id);
     let runs = svc.paths.local_data.join("runs");
     if own_name && let Some(folder) = c.parent() {
@@ -208,7 +220,6 @@ fn run_file_place(p: &Path, svc: &Services) -> Result<guard::Checked, Failure> {
             };
         }
     }
-    let protected = guard::Protected::new(cli::own_split(svc).0, svc.protect_system);
     guard::check_output(&c, &[".json"], true, &protected, &*svc.probe).map_err(refused)?;
     Ok(c)
 }
@@ -400,6 +411,25 @@ impl RunDoc {
             (_, Some(o)) => format!("The background {c} failed: {}.", o.said()),
             (_, None) => format!("The background {c} failed before it was done; error says why."),
         }
+    }
+
+    /// The summary of a run that ended but whose last save did not land (`cli_runs::RunFile::ended`:
+    /// the run module answers the state its final record names, the rest of the document is the
+    /// save before): how it ended, then where its numbers come from.
+    fn summary_save_lost(&self) -> String {
+        let c = self.command;
+        let p = &self.progress;
+        let how = match self.state {
+            RunState::Stopped => "was stopped",
+            RunState::Failed => "failed",
+            _ => "has ended",
+        };
+        let numbers = match &self.outcome {
+            Some(o) => format!(": {}", o.said()),
+            None if p.files_total > 0 => format!(": {} of {} files, {} at that save", p.files_done, p.files_total, cli::size_words(p.bytes_done)),
+            None => String::new(),
+        };
+        format!("The background {c} {how}, but its last save did not land, so the numbers are from the save before it{numbers}.")
     }
 
     fn json(&self) -> J {
@@ -654,6 +684,9 @@ pub fn status(arg: &OsStr, svc: &Services) -> Result<J, Failure> {
     d.file = file.clone();
     let error = rebuilt_error(&st.run.doc).ok_or_else(|| not_run_file(&file))?;
     let mut result = d.json();
+    if st.run.ended.is_some() {
+        result.set("summary", d.summary_save_lost());
+    }
     if let Some(e) = error {
         result.set("error", e);
     }
@@ -709,7 +742,8 @@ pub fn runs(limit: usize, svc: &Services) -> Result<J, Failure> {
         let stale = run.stale(cli_runs::held(&cfg, id));
         let d = RunDoc::from_value(&run.doc, &cfg).filter(|d| d.id == id)?;
         going += usize::from(run.going && !stale);
-        Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => d.command, "state" => d.state.word(), "stale" => stale, "summary" => d.summary() })
+        let summary = if run.ended.is_some() { d.summary_save_lost() } else { d.summary() };
+        Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => d.command, "state" => d.state.word(), "stale" => stale, "summary" => summary })
     })?;
     let summary = match (listing.total, listing.rows.len()) {
         (0, _) => "There are no runs.".to_string(),

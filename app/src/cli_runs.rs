@@ -102,19 +102,31 @@
 //!   answers it; a `Refusal::value` names the thing refused); keep the `Taken` value until after
 //!   its last save and `finish`; save the run file (`save`) at least every 5 seconds; call
 //!   `finish` with the state it ended in.
-//! - A save that fails: a replace refused for a moment is tried again for about half a second
-//!   (`REPLACE_BUDGET_MS`); a periodic `save` that still fails answers its error and the run goes
-//!   on: the next save writes the whole document again, so only that moment is lost (treat it as
-//!   non-fatal). The files written once (`<id>.state` by `finish`, `settle` and `panic_mark`;
-//!   `<id>.refused`) are tried three times. A `settle` whose run file cannot be written answers
-//!   `io` and leaves the run as it was (try again); the run's last save before `finish` is the
-//!   app's to make (a failed one leaves the state in `<id>.state`).
+//! - A save that fails (the rule; every app with this file does it: `let _ = cli_runs::save(..)`):
+//!   a replace refused for a moment (a scanner looking at the file just written) is tried again
+//!   with growing pauses for about two seconds (`REPLACE_BUDGET_MS`); a periodic `save` that still
+//!   fails answers its error and the run goes on, never ends for it: readers keep the last whole
+//!   document, and the next save writes the whole document again, so only that moment is lost.
+//!   The run's LAST save (its ended document) is made the same way, and then `finish` writes
+//!   `<id>.state` (tried three times, as `<id>.refused` is). What a reader then gets when that
+//!   last save failed (its document still says a going state, its copy is gone): `status` and the
+//!   `runs` rows hand the app that run AS ENDED in the state from `<id>.state` (`RunFile::state`,
+//!   `going` false so never `stale`, and the document's `result.state` all set to it), with
+//!   `RunFile::ended` as the marker an app may use to add that the last save did not land (the
+//!   rest of the document is from the last save that did); `settle` answers it too
+//!   (`Settle::Ended`, the run file left as it is). An app that ignores the marker still answers
+//!   the ended state. `ended` is None for every other run. Only when both writes fail does the
+//!   run read as going with its copy gone (`ended` None, `stale`), and the next `settle` rewrites
+//!   it to the app's ended word: a lost end reads as failed or interrupted, never as done. A
+//!   `settle` whose run file cannot be written answers `io` and leaves the run as it was.
 //! - A FOREGROUND run that counts against the cap (one test at a time beside the background
 //!   ones) takes `foreground_slot` for its time; the app's own files in the runs folder go through
 //!   `runs_folder` (the folder held as above), never a path, under names of their own (the
 //!   machinery's names are refused there). A refused runs folder inside an `io::Error`
 //!   (`hold_id`, `hold_file`) is told by `folder_state` (answer `refused` with that state);
-//!   `list_checked` tells a refused runs folder from an empty one.
+//!   `list_checked` tells a refused runs folder from an empty one. The app's own tests show that
+//!   its `runs` refuses a junction at its runs folder: `plant_junction` (test builds only) makes
+//!   one, and its doc gives the recipe.
 
 use crate::cli_guard;
 use std::ffi::{OsStr, OsString};
@@ -592,6 +604,14 @@ pub struct RunFile {
     pub pid: Option<u32>,
     pub pid_started: Option<i64>,
     pub age_ms: Option<u64>,
+    /// The state the run ended in when its document still said a going one: its copy no longer
+    /// holds the run's lock and its `<id>.state` names an ended state (the run finished, but its
+    /// last save did not land). Filled by `status` and `list` (never by `read_run`), which then
+    /// also set `state`, `going` (false, so it is never `stale`) and the document's
+    /// `result.state` to that state: an app that knows nothing of this field answers the ended
+    /// state as it is. It stays as the marker, so an app may add that the run's last save did not
+    /// land (the rest of the document is from the last save that did). None for every other run.
+    pub ended: Option<RunState>,
 }
 
 impl RunFile {
@@ -629,7 +649,27 @@ pub fn read_run<H: Host>(cfg: &Config, host: &H, path: &Path) -> Result<RunFile,
     let pid_started = run.and_then(|r| r.get("pid_started")).and_then(|v| v.as_i64());
     // Its own time, the name looked at as itself (never a link's target, which could be anywhere).
     let age_ms = std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d.as_millis() as u64);
-    Ok(RunFile { going: cfg.is_going(state), doc, state, id, pid, pid_started, age_ms })
+    Ok(RunFile { going: cfg.is_going(state), doc, state, id, pid, pid_started, age_ms, ended: None })
+}
+
+/// `RunFile::ended` for a run read from `f` (the held runs folder): its `<id>.state` when its
+/// document still says going and its copy no longer holds the lock, and only an ended state.
+fn ended_in(f: &Folder, cfg: &Config, run: &RunFile, held: bool) -> Option<RunState> {
+    let id = run.id.as_deref().filter(|id| run.going && !held && is_id(id))?;
+    final_state_in(f, cfg, id).filter(|s| !cfg.is_going(*s))
+}
+
+/// A run whose last save did not land made to read as the state it ended in (`ended_in`): its
+/// `ended` marker, its state, `going` and the document's `result.state`, so every reader of the
+/// run (`stale`, an app rebuilding from `doc`) sees that state.
+fn apply_end(f: &Folder, cfg: &Config, run: &mut RunFile, held: bool) {
+    let Some(s) = ended_in(f, cfg, run, held) else { return };
+    run.ended = Some(s);
+    run.state = s;
+    run.going = cfg.is_going(s);
+    if let Some(r) = run.doc.get_mut("result").and_then(|r| r.as_object_mut()) {
+        r.insert("state".to_string(), serde_json::Value::String(s.word().to_string()));
+    }
 }
 
 /// What `status` was given: an id (its run file wherever its copy recorded it) or a file.
@@ -673,7 +713,9 @@ impl Status {
 /// The runs folder is needed by id (the copy's record of the place) and, for a file, only to tell
 /// whether a GOING run's copy lives (its lock): a file that names no id or an ended state is
 /// answered when the runs folder is refused (`held` false), a going one is refused with it (alive
-/// or stale cannot be told).
+/// or stale cannot be told). A going document whose copy is gone but whose `<id>.state` names an
+/// ended state comes back as ended in that state (`run.state`, `run.going`, the document's
+/// `result.state`), marked by `run.ended` (its last save did not land).
 pub fn status<H: Host>(cfg: &Config, host: &H, arg: &OsStr) -> Result<Status, H::Err> {
     let ready = cfg.ready();
     let (pins, file, source) = match arg.to_str().filter(|s| is_id(s)) {
@@ -684,19 +726,22 @@ pub fn status<H: Host>(cfg: &Config, host: &H, arg: &OsStr) -> Result<Status, H:
         }
         None => (ready, PathBuf::from(arg), Source::File),
     };
-    let run = read_run(cfg, host, &file)?;
+    let mut run = read_run(cfg, host, &file)?;
     if let Source::Id(asked) = &source
         && run.id.as_deref() != Some(asked.as_str())
     {
         return Err(host.refuse(Refusal::new("refused", "That is not a run file of this app.").path(&file).state("not_run_file")));
     }
     let lock = run.id.as_deref().filter(|id| is_id(id)).map(|id| format!("{id}.lock"));
-    let held = match (pins, lock) {
+    let held = match (&pins, lock) {
         (_, None) => false,
         (Ok(pins), Some(l)) => pins.is_held(&l),
         (Err(_), Some(_)) if !run.going => false,
-        (Err(r), Some(_)) => return Err(host.refuse(r)),
+        (Err(r), Some(_)) => return Err(host.refuse(r.clone())),
     };
+    if let Ok(pins) = &pins {
+        apply_end(pins, cfg, &mut run, held);
+    }
     Ok(Status { file, source, run, held })
 }
 
@@ -743,7 +788,12 @@ pub fn list_checked<H: Host, T>(cfg: &Config, host: &H, limit: usize, mut row: i
             skipped += 1;
             continue;
         };
-        match read_run(cfg, host, &file).ok().filter(|run| run.id.as_deref() == Some(id.as_str())).and_then(|run| row(id, &file, run, pins.is_held(&format!("{id}.lock")))) {
+        let rf = read_run(cfg, host, &file).ok().filter(|run| run.id.as_deref() == Some(id.as_str())).map(|mut run| {
+            let held = pins.is_held(&format!("{id}.lock"));
+            apply_end(&pins, cfg, &mut run, held);
+            (run, held)
+        });
+        match rf.and_then(|(run, held)| row(id, &file, run, held)) {
             Some(r) => rows.push(r),
             None => skipped += 1,
         }
@@ -944,8 +994,8 @@ impl Folder {
     }
 
     /// `put` for a file written ONCE that no later save catches up (`<id>.state` as a run ends,
-    /// is settled or panics; `<id>.refused`): the whole save tried up to three times, 50 and 100
-    /// ms apart, on top of the replace's own half second.
+    /// or is settled; `<id>.refused`): the whole save tried up to three times, 50 and 100
+    /// ms apart, on top of the replace's own two seconds (`REPLACE_BUDGET_MS`).
     fn put_once(&self, name: &str, body: &[u8]) -> std::io::Result<()> {
         let mut r = self.put(name, body);
         for pause in [50, 100] {
@@ -2122,12 +2172,59 @@ pub fn live() -> Option<PathBuf> {
     live_run().map(|l| l.file)
 }
 
+thread_local! {
+    /// This thread is writing the live run file (`save_live`): once a panic has frozen the saves,
+    /// such a write never renames anything into place (`frozen_out`) ...
+    static LIVE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// ... unless it is the panic's own mark.
+    static MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A live save refused because a panic marked the run failed meanwhile.
+#[derive(Debug)]
+struct Frozen;
+
+impl std::fmt::Display for Frozen {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("frozen: a panic marked the run failed, so this save does not land")
+    }
+}
+
+impl std::error::Error for Frozen {}
+
+/// Checked before every rename that puts a file in place: a save of the live run file that was
+/// already past the freeze when a panic came (a slow flush outlasting the mark's wait) never
+/// lands its going document over the failed mark.
+fn frozen_out() -> std::io::Result<()> {
+    if FROZEN.load(Ordering::SeqCst) && LIVE_SAVE.with(|c| c.get()) && !MARKING.with(|c| c.get()) {
+        return Err(std::io::Error::other(Frozen));
+    }
+    Ok(())
+}
+
+/// Sets a thread-local flag for as long as it lives.
+struct Flag(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+
+impl Flag {
+    fn set(key: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Flag {
+        key.with(|c| c.set(true));
+        Flag(key)
+    }
+}
+
+impl Drop for Flag {
+    fn drop(&mut self) {
+        self.0.with(|c| c.set(false));
+    }
+}
+
 /// A save of the live file: through the runs folder, its place's key checked before the move;
 /// a place found gone is said once and nothing more is saved there.
 fn save_live(l: &LiveRun, bytes: &[u8]) -> std::io::Result<()> {
     if l.lost {
         return Err(std::io::Error::other(PlaceMoved));
     }
+    let _live = Flag::set(&LIVE_SAVE);
     let r = write_via(&l.file, bytes, Some((&l.dir, &l.id)), l.key.as_deref());
     if r.as_ref().is_err_and(moved)
         && let Some(g) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|g| g.file == l.file)
@@ -2150,12 +2247,21 @@ pub fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// From a panic hook: the live run file (if any) gets `doc` (the app's failed document) once a
-/// save already under way has ended (waited for at most two seconds: a save that panicked holds
-/// the lock for good), its `<id>.state` says failed, and no save follows.
+/// How long a panic's mark waits for a save already under way (`panic_mark`).
+const MARK_WAIT_MS: u64 = 1_000;
+/// How long, once a panic froze the saves, a refused replace is tried again (`rename_open_with`).
+const FROZEN_BUDGET_MS: u64 = 250;
+
+/// From a panic hook: the run's saves frozen (none follows, and one already under way never
+/// renames its file into place after this: `frozen_out`), then, unless the run had ended already
+/// (its `<id>.state` holds a state word: a panic after `finish`, in a Drop or at shutdown, leaves
+/// a done run done), the live run file (if any) gets `doc` (the app's failed document) and `<id>.state` says
+/// failed, each written once with a quarter second of retries. Bounded: at most a second waiting
+/// for a save under way (a save that panicked holds the lock for good), then the two writes, about
+/// a second and a half in all plus the disk's own time to flush two small files.
 pub fn panic_mark(doc: &[u8]) {
     let mut g = None;
-    for _ in 0..40 {
+    for _ in 0..MARK_WAIT_MS / 50 {
         if let Ok(held) = SAVES.try_lock() {
             g = Some(held);
             break;
@@ -2164,8 +2270,14 @@ pub fn panic_mark(doc: &[u8]) {
     }
     FROZEN.store(true, Ordering::SeqCst);
     if let Some(l) = live_run() {
-        let _ = save_live(&l, doc);
-        let _ = Folder::look(&l.dir).put_once(&format!("{}.state", l.id), b"failed");
+        let f = Folder::look(&l.dir);
+        let state = format!("{}.state", l.id);
+        // Ended already when its `<id>.state` holds a state word (a damaged one is no end).
+        if !f.text(&state).is_some_and(|s| word_ok(&s)) {
+            let _marking = Flag::set(&MARKING);
+            let _ = save_live(&l, doc);
+            let _ = f.put(&state, b"failed");
+        }
     }
     drop(g);
 }
@@ -2224,8 +2336,10 @@ fn rename_open(f: &std::fs::File, root: Option<&cli_guard::Held>, name: &[u16], 
 const RENAME_IGNORE_READONLY: u32 = 0x40;
 
 /// How long, in pauses, a replace refused for a moment (access denied, a sharing violation on a
-/// plain file) is tried again before the save is an error.
-const REPLACE_BUDGET_MS: u64 = 500;
+/// plain file) is tried again before the save is an error. Two seconds: a scanner's look at a
+/// file just written takes far longer while other builds load the machine (100 ms in all failed
+/// there once), and a run saves only every few seconds, so waiting this long costs it nothing.
+const REPLACE_BUDGET_MS: u64 = 2_000;
 
 /// `rename_open` with `extra` flags for the POSIX attempt.
 fn rename_open_with(f: &std::fs::File, root: Option<&cli_guard::Held>, name: &[u16], replace: bool, extra: u32) -> std::io::Result<()> {
@@ -2254,15 +2368,18 @@ fn rename_open_with(f: &std::fs::File, root: Option<&cli_guard::Held>, name: &[u
         // SAFETY: a plain conversion of a status code.
         if status >= 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)) }
     };
+    frozen_out()?;
     if !replace {
         return attempt(FileRenameInformation, 0);
     }
     // A replace can be refused for a moment while something else has the old file open without
     // delete sharing (a scanner looking at a file just written; shown under load: access denied
     // once in thousands of saves; longer on a machine under heavy load): tried again with growing
-    // pauses (2, 4, 8 ... 100 ms) for about half a second in all (`REPLACE_BUDGET_MS`) before it
-    // is an error. Not when the name holds a folder or a link (looked at as itself, never
-    // followed): that is refused at once.
+    // pauses (2, 4, 8 ... 100 ms) for about two seconds in all (`REPLACE_BUDGET_MS`; a quarter
+    // second once a panic froze the saves, so the mark stays bounded) before it is an error. Not
+    // when the name holds a folder or a link (looked at as itself, never followed): that is
+    // refused at once. A live save frozen out meanwhile stops before its next try.
+    let budget = if FROZEN.load(Ordering::SeqCst) { FROZEN_BUDGET_MS } else { REPLACE_BUDGET_MS };
     let in_the_way = || match held {
         Some(h) => cli_guard::stat_at(h, OsStr::new(&String::from_utf16_lossy(name))).is_ok_and(|e| e.attributes & ATTR_DIRECTORY != 0 || e.is_link()),
         None => {
@@ -2280,10 +2397,11 @@ fn rename_open_with(f: &std::fs::File, root: Option<&cli_guard::Held>, name: &[u
     loop {
         let r = attempt(FileRenameInformationEx, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS | extra).or_else(|e| if e.raw_os_error() == Some(NOT_SAME_DEVICE) { Err(e) } else { attempt(FileRenameInformation, 1) });
         match r {
-            Err(e) if matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) && slept < REPLACE_BUDGET_MS && !in_the_way() => {
+            Err(e) if matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) && slept < budget && !in_the_way() => {
                 std::thread::sleep(Duration::from_millis(pause));
                 slept += pause;
                 pause = (pause * 2).min(100);
+                frozen_out()?;
             }
             r => return r,
         }
@@ -2790,6 +2908,11 @@ pub fn take_over<H: Host>(cfg: &Config, host: &H, c: &Child, resume: bool) -> Re
             if n.starts_with(&prefix) && (n[prefix.len()..].starts_with("ask-") || n.ends_with(".state")) {
                 taken.pins.delete(&n);
             }
+        }
+        // The old end must be gone: else a resumed copy that dies would read as that end, and a
+        // panic's mark would leave it (it skips a run whose `<id>.state` is there).
+        if taken.pins.exists(&format!("{}.state", c.id)) {
+            return Err(refuse(Refusal::new("io", "The run's earlier final state could not be cleared, so it is not resumed.").path(&named(cfg, &c.id, "state"))));
         }
     }
     taken.announce(std::process::id(), own_start(), &c.file).map_err(|e| {

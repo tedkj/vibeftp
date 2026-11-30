@@ -77,7 +77,9 @@ tried again at once, until that has happened 5 times in 10 minutes: then the sit
 `VibeFTP-cli.exe` and answers at once with a run id: `status <id>` says how far it is (files,
 bytes, and at the end the command's own numbers and ids), `stop <id>` ends it between two steps
 (the file in flight is kept as `get`'s part, or settled by `apply`'s record), `runs` lists them.
-At most 4 run at once; closing the site's Agents switch ends a run too.
+At most 4 run at once; closing the site's Agents switch ends a run too. A run that ended just as
+its last progress save failed is still answered as ended, and its summary says the numbers are
+from the save before.
 
 On a site you set to **Change** it does what the window does, FTP, FTPS and SFTP alike: upload
 files and whole folders, delete, make folders, rename and
