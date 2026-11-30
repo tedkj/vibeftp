@@ -214,7 +214,9 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_log_open(true); // live check of the log panel's follow
     }
     let ran = ui.run();
-    prefs.flush(); // a change from the last moments, still on its way to disk
+    // A change from the last moments, still on its way to disk: waited for at most two seconds,
+    // then given up with nothing written after (a prefs file on a dead share).
+    prefs.finish(vibeftp_app::prefs::EXIT_WAIT);
     // So are the folders of the last moments (the 600 ms debounce dies with the event loop,
     // X15CON-16): written now, bounded, on the engine's runtime.
     if let Some((id, remote, local)) = app.take_pending_touch() {

@@ -153,11 +153,17 @@ pub struct Store {
     write: Arc<Mutex<()>>,
     /// `load` found the file garbled (the window says so once).
     broken: Arc<AtomicBool>,
+    /// Stopped (`stop`, at exit when `finish` gave up): nothing more is written but a write
+    /// already inside `write_file` (whole or not at all).
+    stopped: Arc<AtomicBool>,
 }
+
+/// How long the window waits at exit for the last prefs save (`finish`), as the family's apps.
+pub const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Store {
     pub fn new(path: PathBuf) -> Store {
-        Store { path, pending: Default::default(), write: Default::default(), broken: Default::default() }
+        Store { path, pending: Default::default(), write: Default::default(), broken: Default::default(), stopped: Default::default() }
     }
 
     /// The prefs, defaults when the file is missing, garbled or cannot be read right now. Reads
@@ -195,20 +201,26 @@ impl Store {
     /// failed write stays pending for the next one.
     pub fn flush(&self) {
         let _w = self.write.lock().unwrap();
+        // Stopped while this waited for the write: nothing more lands.
+        if self.stopped() {
+            return;
+        }
         let Some((p, fields)) = self.pending.lock().unwrap().take() else { return };
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let _ = std::fs::create_dir_all(&dir);
         // Across processes: another window's read-merge-write must not land between this one's
         // read and its rename (it would put back the field this one just changed).
+        // Stopped while this waited for the lock or the read (`finish` gave up): nothing lands,
+        // neither the write nor a garbled file's move aside.
         let written = vibeftp_core::store::locked(&dir, || {
             Ok(match Prefs::read(&self.path) {
                 Ok(Some(mut now)) => {
                     now.take(&p, fields, &dir);
-                    self.write_file(&now)
+                    !self.stopped() && self.write_file(&now)
                 }
                 // Garbled: kept aside, never written over. This window's prefs (its defaults and
                 // what it changed since) start the new file.
-                Ok(None) => std::fs::rename(&self.path, broken_path(&self.path)).is_ok() && self.write_file(&p),
+                Ok(None) => !self.stopped() && std::fs::rename(&self.path, broken_path(&self.path)).is_ok() && self.write_file(&p),
                 // There but not readable now: nothing is written.
                 Err(_) => false,
             })
@@ -222,6 +234,39 @@ impl Store {
                 None => *pending = Some((p, fields)),
             }
         }
+    }
+
+    /// From now on nothing is written: `flush` checks it after taking the store's write and
+    /// again right before writing (after the lock and the read), so only a write already inside
+    /// `write_file` can still land (whole or not at all). What is pending is lost, as when the
+    /// process ends.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether `stop` was called.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// At exit: what is pending goes onto the file as it is now (`flush`), on a thread of its
+    /// own, waited for at most `limit`: a prefs file on a share that stopped answering (its
+    /// folder's `store.lock`, its read) or another window holding `store.lock` never holds the
+    /// exit for good. True when the save ended in time; on a give-up the store is stopped
+    /// (`stop`), so nothing is written after it, and what was pending is lost, unsaid, as when
+    /// the process ends.
+    pub fn finish(&self, limit: std::time::Duration) -> bool {
+        let me = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            me.flush();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(limit).is_err() {
+            self.stop();
+            return false;
+        }
+        true
     }
 
     fn write_file(&self, p: &Prefs) -> bool {
