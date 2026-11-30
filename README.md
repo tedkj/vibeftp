@@ -28,7 +28,7 @@ Windows itself may fetch certificates from Windows Update and Certum (who issued
 
 ## From a script or an AI agent
 
-`VibeFTP-cli.exe` (built from `app/src/bin/vibeftp-cli.rs`; the installer does not ship it yet)
+`VibeFTP-cli.exe` (built from `app/src/bin/vibeftp-cli.rs`, installed beside `VibeFTP.exe`)
 is VibeFTP for scripts and AI agents: a console program that answers with one JSON document on
 stdout (exit code 0 done, 1 not done, 2 wrong command line), so `$x = & VibeFTP-cli.exe sites` in
 PowerShell waits for it and captures the answer. `VibeFTP-cli.exe help` describes every command,
@@ -89,7 +89,9 @@ error text, in the window too, should a server repeat it back.
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibeftp/releases). It installs for your
-user only, without admin rights. The installer, VibeFTP.exe and its uninstaller are code signed by
+user only, without admin rights, and puts `VibeFTP.exe` and its command line `VibeFTP-cli.exe` in
+place together: an update replaces both or neither, and the uninstaller removes nothing while
+either one is still running. The installer, both exes and the uninstaller are code signed by
 "Open Source Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatures). The
 certificate is new, so Windows SmartScreen may still warn before it runs. You can also compare the
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
@@ -107,15 +109,16 @@ You need a current Rust toolchain on Windows (the MSVC target) and NASM, which a
 crypto code (aws-lc).
 
 ```sh
-cargo build --release -p vibeftp-app --bin vibeftp-native
+cargo build --release -p vibeftp-app --bin vibeftp-native --bin vibeftp-cli
 ```
 
-The app is then at `target\release\vibeftp-native.exe`. `cargo run -p vibeftp-app --bin kitchen`
+The app is then at `target\release\vibeftp-native.exe` and its command line at
+`target\release\vibeftp-cli.exe`. `cargo run -p vibeftp-app --bin kitchen`
 shows the design system's kitchen sink.
 
 ### Building the installer
 
-`app\installer\build.ps1` builds the app and its installer,
+`app\installer\build.ps1` builds the app, its command line and their installer,
 `target\release\bundle\VibeFTP_<version>_x64-setup.exe`. It needs the official NSIS 3.13:
 download `nsis-3.13.zip` from SourceForge (SHA-256
 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`) and unpack it to

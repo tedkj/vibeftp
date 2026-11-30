@@ -18,7 +18,7 @@ pub type Fetcher<A, R> = Arc<dyn Fn(&A) -> R + Send + Sync>;
 #[derive(Clone)]
 pub struct Check {
     /// The check's offline half, on its worker: this copy's files, their signatures and hashes
-    /// (`trust::inspect_from`; true: installed, so the uninstaller too).
+    /// (`trust::inspect_from`; true: installed, so the uninstaller and the command line too).
     pub inspect: Fetcher<bool, Local>,
     /// The check's online half, on its worker: the release list at a path on the site, waited
     /// for at most `release.wait`. Only `main` hands in the real one (the exe's
@@ -93,7 +93,8 @@ impl App {
         self.st.borrow_mut().check_rx = Some(rx);
         ui.set_checking(true);
         let (inspect, fetch, release) = (self.check.inspect.clone(), self.check.fetch.clone(), self.check.release.clone());
-        // Installed: VibeFTP has no portable copy, so the uninstaller is always compared too.
+        // Installed: VibeFTP has no portable copy, so the uninstaller is always compared too, and
+        // the command line wherever the release list names it.
         let installed = true;
         std::thread::spawn(move || {
             let local = inspect(&installed);

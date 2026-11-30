@@ -4,8 +4,8 @@
 # 0.3.0, v0.3.1 for 0.3.1); the manifest URL the app checks is .../releases/latest/download/latest.json.
 # The key: %USERPROFILE%\.vibeware\release.key (made once with `vibeftp-release keygen`). Its
 # password: $env:VIBEWARE_SIGN_PASSWORD, or asked on the console when that is unset.
-# Code signing is on by default (X15SIG-2): build.ps1 -Sign (Authenticode on the exe, the
-# uninstaller and the installer, sign.ps1 with the Certum certificate), so the update signature
+# Code signing is on by default (X15SIG-2): build.ps1 -Sign (Authenticode on the exe, the command
+# line, the uninstaller and the installer, sign.ps1 with the Certum certificate), so the update signature
 # below covers the signed installer. The updater starts no installer Windows doesn't say is signed
 # by PUBLISHER, so an unsigned release could never install itself.
 # -NoSign builds unsigned, for a dry run only: it says so loudly, and never upload what it makes.
