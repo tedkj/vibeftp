@@ -28,11 +28,12 @@
 //! name is masked in them unless `--private`. `test --log` gives only lines of an allowlist.
 //!
 //! `get` writes local files, and is held to the family's writer bar (src/cli_get.rs): `--to` must be
-//! an existing folder on this PC's own disks, walked step by step and held; every folder and file is
-//! made relative to a held folder handle, one plain name at a time, never through a link; a file is
-//! downloaded into a temporary file made new and put in place by a rename that never replaces; an
-//! existing local file is never replaced; `--resume` continues only a part its own record lists and
-//! proves again.
+//! an existing folder on this PC's own disks (walked step by step) or on a drive letter mapped to a
+//! server (reached by handle from its root), held; every folder and file is made relative to a held
+//! folder handle, one plain name at a time, never through a link; a file is downloaded into a
+//! temporary file made new and put in place by a rename; an existing local file is replaced or
+//! continued only when `--if-exists` asks, as the window's question; `--resume` continues only a
+//! part its own record lists and proves again. Long commands run in the background (src/cli_bg.rs).
 //!
 //! The family's shared plumbing does the rest (`cli_core`: the table below is what the parser takes
 //! and what `help` says, the envelope, `--out`, the panic document; `cli_guard`: the path rule, the
@@ -67,9 +68,10 @@ const LOG_LINE_CAP: usize = 512;
 pub(crate) const PATH_CAP: usize = 4096;
 /// How long a site whose login the server turned down is left alone (unless its entry changes).
 const COOLDOWN_MS: i64 = 30 * 60_000;
-/// `--max`: the default and the ceiling of a command's own deadline.
+/// `--max`: the default and the ceiling of a command's own deadline (the family's 24 hours; a
+/// command started with `start` runs that long unless its line says less).
 pub(crate) const MAX_DEFAULT: &str = "110s";
-const MAX_MS: u64 = 3_600_000;
+const MAX_MS: u64 = 24 * 3_600_000;
 /// `tree`: rows listed by default and at most, how deep by default and at most, and the most items
 /// one walk looks at in all.
 const TREE_LIMIT: u64 = 1000;
@@ -82,6 +84,9 @@ pub(crate) const WALK_ITEMS: usize = 200_000;
 const LISTING_BYTES: usize = 64 << 20;
 /// The most bytes of remote paths a walk (`tree`, `get`'s plan) holds in all.
 pub(crate) const WALK_PATH_BYTES: usize = 64 << 20;
+/// A server path in `tree`'s items at most this many characters (a background run's file reader
+/// takes no more); a longer one is counted in `items_too_long`, never listed.
+pub(crate) const ITEM_PATH_CHARS: usize = 16_384;
 /// Folders a `tree` could not read, listed at most.
 const UNREAD_LISTED: usize = 100;
 /// `ls`: rows listed by default and at most (the engine's own bound on one listing is 250 000).
@@ -127,7 +132,7 @@ const MAX: Opt = Opt::value(
     "--max",
     Type::Duration { min_ms: 1000, max_ms: MAX_MS },
     Def::Text(MAX_DEFAULT),
-    "How long the command may take in all, its login included. Then it stops with error partial (state deadline), what it did kept; get --resume goes on from there.",
+    "How long the command may take in all, its login included (at most 24h; started with start, 24h unless given). Then it stops with error partial (state deadline), what it did kept; get --resume goes on from there.",
 );
 
 const SITES: Cmd = Cmd {
@@ -138,7 +143,7 @@ const SITES: Cmd = Cmd {
         core::limit(1, SITES_LIMIT_MAX, SITES_LIMIT, "How many sites are listed."),
     ],
     examples: &["sites", "sites --private"],
-    result: "summary, sites [ { id, name, protocol, host, port, agents (what the person allows scripts and agents: off, look or change; look sites can be read; change sites can also take new files when they are SFTP: plan put, apply), usable (agents is not off), user_saved (a user name is saved), user (with --private), secret { saved, for } (a password or an SFTP key's passphrase is saved in Windows' Credential Manager: never the secret), key { set, passphrase_saved } (an SFTP key file is set: never its path), remote_folder (the folder the site opens in, empty for the last one visited), last_remote, local_folder and last_local (with --private), connections (the most links the site may open at once), ftp_mode (FTP and FTPS: passive or active), bookmarks [ { name, remote, local (with --private) } ], bookmarks_total, trust { kind, pinned, fingerprint } (the host key or certificate the window trusted: none for plain FTP) } ], sites_total, more, unreadable (entries of sites.json this VibeFTP cannot read: kept as they are, never listed), kept [ names of damaged files VibeFTP set aside ], folder (with --private: where VibeFTP keeps its sites), withheld.",
+    result: "summary, sites [ { id, name, protocol, host, port, agents (what the person allows scripts and agents: off, look or change; look sites can be read; change sites can also be changed: plan, apply), usable (agents is not off), user_saved (a user name is saved), user (with --private), secret { saved, for } (a password or an SFTP key's passphrase is saved in Windows' Credential Manager: never the secret), key { set, passphrase_saved } (an SFTP key file is set: never its path), remote_folder (the folder the site opens in, empty for the last one visited), last_remote, local_folder and last_local (with --private), connections (the most links the site may open at once), ftp_mode (FTP and FTPS: passive or active), bookmarks [ { name, remote, local (with --private) } ], bookmarks_total, trust { kind, pinned, fingerprint } (the host key or certificate the window trusted: none for plain FTP) } ], sites_total, more, unreadable (entries of sites.json this VibeFTP cannot read: kept as they are, never listed), kept [ names of damaged files VibeFTP set aside ], folder (with --private: where VibeFTP keeps its sites), withheld.",
     values: &[("agents", &AGENTS_LEVELS), ("protocol", &["sftp", "ftps", "ftp"]), ("for", &["password", "passphrase"]), ("kind", &["ssh", "tls", "none"]), ("ftp_mode", &["passive", "active"])],
     ..Cmd::EMPTY
 };
@@ -184,32 +189,38 @@ const TREE: Cmd = Cmd {
         PASSIVE,
     ],
     examples: &["tree \"My site\" /public_html --since 24h", "tree \"My site\" /var/log/app --depth 2"],
-    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total. Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got.",
+    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total, items_too_long (items whose server path is over 16384 characters: counted, never listed). Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got.",
     values: &[("type", &["file", "folder", "link"])],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
 const GET: Cmd = Cmd {
     name: "get",
-    purpose: "Download files and folders from a site into a folder on this PC, never replacing a file that is there. A folder is fetched whole, below it too, never through a link: at most 64 levels deep, 100000 files and folders and 64 MB of their paths in all (more is refused, too_many, before anything is downloaded).",
+    purpose: "Download files and folders from a site into a folder on this PC or on a mapped drive. A file already there is left as it is unless --if-exists says otherwise, as the window asks. A folder is fetched whole, below it too, never through a link: at most 64 levels deep, --max-items files and folders and 64 MB of their paths in all (more is refused, too_many, before anything is downloaded).",
     args: &[
         SITE,
         Arg { name: "path", ty: Type::Text("remote path"), required: true, many: true, meaning: "The files or folders on the server (a path without a leading / is taken from the folder the login starts in). Each lands in --to under its own name; a folder brings what is below it." },
     ],
     options: &[
-        Opt::value("--to", Type::Path, Def::None, "Required: the folder on this PC to download into. It must be there already (it is never made), on one of this PC's own disks (not a network drive), and not inside VibeFTP's own folders; elevated, not inside Windows, Program Files or a Startup folder either. Folders below it are made as needed; a link met below it is never followed (that part is skipped, link)."),
-        Opt::flag("--resume", "Go on with files an earlier get of this command line into the same folder left part-way (a kill, --max, a dropped link): only parts its own record lists, each proved again (the same file it made, the server's file still the same size and time) before a byte is added; anything else is downloaded again from the start."),
+        Opt::value("--to", Type::Path, Def::None, "Required: the folder to download into. It must be there already (it is never made), on one of this PC's own disks or on a drive letter mapped to a server (a share written as \\\\server\\share is refused: give its drive letter), and not inside VibeFTP's own folders; elevated, not inside Windows, Program Files or a Startup folder either. Folders below it are made as needed; a link met below it is never followed (that part is skipped, link)."),
+        Opt::value("--if-exists", Type::Words(&["skip", "overwrite", "newer", "resume"]), Def::Text("skip"), "What to do with a file already there, as the window's question (newer is the command line's own): skip it (exists); overwrite it (the new file is downloaded beside it first and then takes its name, only while the file there is still the one looked at: else exists, changed); newer: overwrite it only when the server's time is later than the file's (else exists, not_newer); resume: go on from the end of a shorter file, as the window's Resume (one as long or longer is left, complete; an empty one is replaced whole; the server's file must still be the size and time it was listed with, and as in the window the bytes already there are not compared with the server's). A folder or a link at the name, or another file reached by its short 8.3 name (short_name), is never replaced."),
+        Opt::flag("--resume", "Go on with files an earlier get of this command line into the same folder left part-way (a kill, --max, a dropped link): only parts its own record lists, each proved again (the same file it made, the server's file still the same size and time) before a byte is added; anything else is downloaded again from the start. Not on a drive with no file identities (FAT, exFAT), where get keeps no record (a part a kill left there is named in left_alone and left)."),
+        Opt::value("--max-items", Type::Number { min: 1, max: WALK_ITEMS as u64 }, Def::Num(crate::cli_get::GET_FILES as u64), "The most files and folders one get takes (tree's walk bound at most); more is refused before anything is downloaded (too_many). Each one is held in memory until the downloads are done: at 200000 with long paths that is up to a few hundred MB (the 64 MB bound on their paths holds either way)."),
         Opt::value("--max-bytes", Type::Text("size"), Def::Text("10G"), "The most bytes to download: a number of bytes, or with K, M, G or T (1024-based). Over it before the first byte (the server's sizes added up): refused (max_bytes); a server that sends more than it said is stopped when the bytes really received pass it."),
         MAX,
         core::limit(1, 100_000, 200, "How many files are listed (all are counted)."),
         PASSIVE,
     ],
-    examples: &["get \"My site\" /var/log/app/error.log --to C:\\Temp\\logs", "get \"My site\" /public_html/img --to D:\\Backup\\site --max-bytes 2G", "get \"My site\" /data --to D:\\Pull --resume"],
-    result: "summary, to (the folder, as the walk found it), files [ { remote, local, size, state, reason, received } ] (state downloaded, resumed, exists (a file of that name was there and was left as it is; size_here beside), skipped (reason says why), failed, not_done; received: bytes received this time), files_total, more, counts { downloaded, resumed, exists, skipped, failed, not_done }, received (bytes, all files), parts_left (part files of an interrupted download that --resume can go on with), mark_of_the_web (true: every downloaded file is marked as from the internet, as the window marks it). Error partial when a file failed or was not done (the result as far as it got).",
+    examples: &["get \"My site\" /var/log/app/error.log --to C:\\Temp\\logs", "get \"My site\" /public_html/img --to D:\\Backup\\site --max-bytes 2G", "get \"My site\" /data --to D:\\Pull --resume", "get \"My site\" /public_html --to D:\\Site --if-exists newer"],
+    result: "summary, to (the folder, as the walk found it), files [ { remote, local, size, state, reason, received } ] (state downloaded, resumed (a part, or with --if-exists resume a shorter file, gone on with), replaced (a file there was overwritten, --if-exists), exists (a file of that name was there and was left as it is; size_here beside), skipped (reason says why), failed, not_done; received: bytes received this time), files_total, more, counts { downloaded, resumed, replaced, exists, skipped, failed, not_done }, received (bytes, all files), parts_left (part files of an interrupted download that --resume can go on with), left_alone [ part files of this command line's name it could not prove its own, left as they are ], mark_of_the_web (true: every downloaded file is marked as from the internet, as the window marks it; false when some could not be), unmarked (files that could not take the mark: FAT, exFAT and some shares hold none). Error partial when a file failed or was not done (the result as far as it got).",
     values: &[
-        ("state", &["downloaded", "resumed", "exists", "skipped", "failed", "not_done"]),
-        ("reason", &["odd_name", "device", "shell_file", "stream", "case_twin", "short_name", "link", "not_a_file", "folder_in_way", "file_in_way", "too_deep", "too_many", "deadline", "max_bytes", "site_closed", "connection", "disk_full", "server_error", "changed", "local_error", "not_found", "special"]),
+        ("state", &["downloaded", "resumed", "replaced", "exists", "skipped", "failed", "not_done"]),
+        ("reason", &["odd_name", "device", "shell_file", "stream", "case_twin", "short_name", "link", "not_a_file", "folder_in_way", "file_in_way", "not_newer", "complete", "too_deep", "too_many", "deadline", "stopped", "max_bytes", "site_closed", "connection", "disk_full", "server_error", "changed", "local_error", "not_found", "special"]),
     ],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
@@ -222,12 +233,13 @@ const PLAN: Cmd = Cmd {
     args: &[
         Arg { name: "what", ty: Type::Words(&["put", "delete", "mkdir", "rename", "chmod"]), required: true, many: false, meaning: "The kind of change." },
         SITE,
-        Arg { name: "paths", ty: Type::Text("path"), required: true, many: true, meaning: "put: files and folders on this PC (on its own disks; each file opened as itself, no link followed, its id, size and last write bound in the plan). delete, mkdir: paths on the server. rename: the path and its new path. chmod: the mode in octal (644), then paths on the server. Server paths are written from the root (/public_html/a.txt)." },
+        Arg { name: "paths", ty: Type::Text("path"), required: true, many: true, meaning: "put: files and folders on this PC's own disks or on a drive letter mapped to a server (a share written as \\\\server\\share is refused: give its drive letter); each file opened as itself, no link followed, its id, size and last write bound in the plan. delete, mkdir: paths on the server. rename: the path and its new path. chmod: the mode in octal (644), then paths on the server. Server paths are written from the root (/public_html/a.txt)." },
     ],
     options: &[
         Opt::value("--to", Type::Text("remote folder"), Def::None, "put only, required: the folder on the server the files and folders go into, from the root (/public_html). It must be there; folders below it are made as needed."),
-        Opt::value("--if-exists", Type::Words(&["skip", "overwrite"]), Def::Text("skip"), "put: what to do with a file the server already has, as the window's question: skip it, or overwrite it (a copy of the old file is kept first, so undo can put it back)."),
+        Opt::value("--if-exists", Type::Words(&["skip", "overwrite", "newer", "resume"]), Def::Text("skip"), "put: what to do with a file the server already has. As the window's question: skip it, or overwrite it (a copy of the old file is kept first in VibeFTP's data folder, so undo can put it back; a drive without room for it, plus 512 MB, leaves the row not done: disk_space), or resume: go on from the end of a shorter server file, as the window's Resume (an empty one is replaced, one as long or longer skipped; the old file is kept as for overwrite, and unlike the window the server file must be the start of the local one, else not_prefix and nothing is sent). The command line's own: newer: overwrite it only when the server gave a time and the local file was written later (else not_newer)."),
         Opt::flag("--contents", "put: a folder's contents go into --to, not the folder itself (the window's drop of a folder makes the folder)."),
+        Opt::flag("--download-online", "put: read online-only files (a OneDrive or other cloud file kept only in the cloud) as the window does: Windows' sync client downloads each one when apply reads it, which contacts that cloud and takes as long as the download. Without it such files are left out (placeholder). Folders that are online-only are always left out."),
         Opt::flag("--replace", "rename: the new path may name an existing file, which is replaced (the window asks first; the plan binds that file as seen). A copy of it is kept first, so undo can put it back; a folder in the way, or a file larger than --max-bytes, cannot be kept and the row is refused (kept_copy_folder, kept_copy_too_big) unless --no-keep."),
         Opt::flag("--no-keep", "rename --replace: replace without keeping a copy; the replaced file is then gone, and undo says so (replaced_gone)."),
         Opt::value("--max-bytes", Type::Text("size"), Def::Text(crate::cli_put::PUT_MAX_BYTES), "put: the most bytes one plan uploads (K, M, G or T, 1024-based); held again on the bytes really sent."),
@@ -237,8 +249,10 @@ const PLAN: Cmd = Cmd {
         core::limit(1, 100_000, 200, "How many rows are listed."),
     ],
     examples: &["plan put \"My site\" D:\\Site\\dist --to /public_html --contents --if-exists overwrite", "plan delete \"My site\" /public_html/old", "plan mkdir \"My site\" /public_html/img", "plan rename \"My site\" /public_html/a.html /public_html/b.html", "plan chmod \"My site\" 644 /public_html/index.html"],
-    result: "summary, plan (its id: apply takes it), kind, rows [ { local, remote, size, action, reason } ] (put actions: put (a new file), replace (an existing file, overwritten), skip, mkdir (a folder to make), dir (there already); delete, mkdir, rename, chmod: the action, or why not: gone, exists, in_way, link, placeholder, odd_name, case_twin, not_a_file, too_deep), rows_total, more, bytes, ready (advice only: apply derives every row again from the same inputs by the same rules).",
-    values: &[("action", &["put", "replace", "skip", "mkdir", "dir", "delete", "rename", "chmod", "gone", "exists", "in_way", "link", "placeholder", "odd_name", "case_twin", "not_a_file", "too_deep"])],
+    result: "summary, plan (its id: apply takes it), kind, rows [ { local, remote, size, action, reason } ] (put actions: put (a new file), replace (an existing file, overwritten), resume (a shorter server file gone on with), skip, not_newer (--if-exists newer: the server's is not older), mkdir (a folder to make), dir (there already); delete, mkdir, rename, chmod: the action, or why not: gone, exists, in_way, link, placeholder, odd_name, short_name (a file named by another's short 8.3 name), case_twin, not_a_file, too_deep, own_folder (VibeFTP's own or a protected folder, never sent)), rows_total, more, bytes, ready (advice only: apply derives every row again from the same inputs by the same rules).",
+    values: &[("action", &["put", "replace", "skip", "mkdir", "dir", "delete", "rename", "chmod", "gone", "exists", "in_way", "link", "placeholder", "odd_name", "case_twin", "not_a_file", "too_deep", "own_folder", "short_name", "not_newer", "resume"])],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
@@ -273,18 +287,20 @@ const BATCH_ID: Arg = Arg { name: "batch id", ty: Type::Text("batch id"), requir
 
 const APPLY: Cmd = Cmd {
     name: "apply",
-    purpose: "Carry out a plan once: each new file goes to a random temporary name in the folder (made exclusively, exactly the planned bytes), then gets its own name by a link that never replaces a file (hardlink@openssh.com), then the temporary name goes. Every row is first derived again from the plan's own inputs by the same rules plan put used; a row that differs from the plan file is not done (changed), and an edited plan is refused (plan_bad, damaged).",
+    purpose: "Carry out a plan once, each row the way the window does it (the note on changing a server says how; on an SFTP server that offers hardlink@openssh.com a new file goes to a random temporary name first and gets its own name by a link that never replaces a file). Every row is first derived again from the plan's own inputs by the same rules plan used; a row that differs from the plan file is not done (changed), and an edited plan is refused (plan_bad, damaged).",
     args: &[PLAN_ID],
     options: &[MAX, PASSIVE, ACTIVE_OPT, core::limit(1, 100_000, 200, "How many rows are listed.")],
     examples: &["apply p0193b2c4d5e6f708192a"],
-    result: "summary, batch (its id: undo and recover take it), plan, folder, rows [ { remote, state, reason, size, temp } ] (state done, not_done, needs_window (config_name), unknown (the outcome could not be proved, for instance a link whose reply was lost and whose name could not be re-downloaded to compare: the temporary file is kept and named in temp, and recover settles it) or left_alone (a temporary file the server reports in another shape, named in temp); reason exists, changed, odd_name, too_long, deadline, site_closed, max_bytes, connection, server_error, no_safe_write, no_safe_rename, record, local_error, stopped, temp_left, temp_changed, unproved), rows_total, more, counts { done, not_done }, sent (bytes). Error partial when a row was not done (state batch_open when a row is unknown).",
+    result: "summary, batch (its id: undo and recover take it), plan, folder, rows [ { remote, state, reason, size, temp } ] (state done, not_done, needs_window (config_name), unknown (the outcome could not be proved, for instance a link whose reply was lost and whose name could not be re-downloaded to compare: the temporary file is kept and named in temp, and recover settles it) or left_alone (a temporary file the server reports in another shape, named in temp); reason exists, changed, odd_name, disk_space, not_prefix, kept_copy, stopped, too_long, deadline, site_closed, max_bytes, connection, server_error, no_safe_write, no_safe_rename, record, local_error, stopped, temp_left, temp_changed, unproved), rows_total, more, counts { done, not_done }, sent (bytes). Error partial when a row was not done (state batch_open when a row is unknown).",
     values: &[("state", &["done", "not_done", "needs_window", "unknown", "left_alone"])],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
 const UNDO: Cmd = Cmd {
     name: "undo",
-    purpose: "Remove the files a batch placed, each only while it is still exactly what the batch placed: the same size and time on the server AND a fresh download hashes to what was sent. Anything else is left alone (changed). The batch must be bound to the plan it applied (the plan file, its applied mark naming this batch, the same site, server and folder, every row a put row of that plan): else damaged, nothing contacted.",
+    purpose: "Put back what a batch changed, where the window could (the note on changing a server says what), each only while the server still shows what apply left: a placed file only while its size and time are the same AND a fresh download hashes to what was sent. Anything else is left alone (changed). The batch must be bound to the plan it applied (the plan file, its applied mark naming this batch, the records of what it placed, the same site, server and rows): else damaged, nothing contacted.",
     args: &[BATCH_ID],
     options: &[
         MAX,
@@ -296,6 +312,8 @@ const UNDO: Cmd = Cmd {
     examples: &["undo b0193b2c4d5e6f708192a"],
     result: "summary, batch, rows [ { remote, state, reason } ] (state undone or not_done; reason changed, gone, needs_window, deadline, server_error), rows_total, more.",
     values: &[("state", &["undone", "not_done"])],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
@@ -313,6 +331,8 @@ const RECOVER: Cmd = Cmd {
     examples: &["recover b0193b2c4d5e6f708192a", "recover b0193b2c4d5e6f708192a --abandon"],
     result: "summary, batch, rows [ { remote, state, reason } ] (state done, not_done, exists, undone or left_alone), rows_total, more; with --abandon: state abandoned and temps [ the temporary names the batch may have left ].",
     values: &[("state", &["done", "not_done", "exists", "undone", "left_alone"])],
+    startable: true,
+    ends: true,
     ..Cmd::EMPTY
 };
 
@@ -326,6 +346,49 @@ const HISTORY: Cmd = Cmd {
     ..Cmd::EMPTY
 };
 
+// ---------- background runs (`cli_bg`, on the family's `cli_runs`) ----------
+
+const START: Cmd = Cmd {
+    examples: &["start get \"My site\" /backup --to D:\\Pull --max-bytes 200G", "start apply p0193b2c4d5e6f708192a"],
+    result: "summary; run { id, file, pid, pid_started (the process's start, ms since 1970: with pid it names the process) }. start answers once the background copy holds its place, so ok means the command has begun; the command's own refusals (a site closed to agents, a path refused) come in its run file, which status reads.",
+    notes: &[
+        "A background copy of VibeFTP-cli.exe runs the command, by the same code as in the foreground (no window, not tied to the caller), with --max 24h unless the line says less. Its file holds state (waiting, running, done, stopped, failed), run, command, phase, progress { files_done, files_total, bytes_done, bytes_total } and at the end outcome: get: counts, received, parts_left, files_total, to; apply: batch, plan, counts, sent (history and the batch's record have its rows); plan: plan, kind, rows_total, bytes, ready; tree: root, counts, up to 5000 items, items_total, more, truncated, unread_total; undo, recover: batch, rows_total. A run cut short by --max says so (note cut_short); a command whose answer could not be kept in the run file says so too (note outcome_lost). It is rewritten whole every 2 seconds. Run files live in VibeFTP's runs folder (or at start's --out) and go after 30 days. A link at VibeFTP's own runs folder refuses background runs.",
+        "While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more.",
+        "At most 4 runs go on at once: at the cap start is refused with error busy (state cap) and the live run ids in error.items. stop ends a run between two steps (the file in flight is kept as get's part, or settled by apply's record, which recover reads); the site's Agents switch is still read again every 5 seconds and closing it ends the run too.",
+    ],
+    ..core::START
+};
+
+const STATUS: Cmd = Cmd {
+    examples: &["status 20261130-140000-3fa2"],
+    result: "summary (made again from the numbers: it never names a site, a host or a path), state, run, command, phase, progress, outcome (as start says, rebuilt from the run file with every field checked; nothing else of the file is printed), error { code, message, state } when the run ended with one (io, state ended_unfinished: its process ended before it finished), stale, quiet_ms (how long a going run's file has not been rewritten), settled (true when status found the run's process gone and settled the run as failed first; runs and stop do the same), source: \"file\" when a path was given. A file that is not a VibeFTP run file is refused (state not_run_file).",
+    ..core::STATUS
+};
+
+const STOP: Cmd = Cmd {
+    examples: &["stop 20261130-140000-3fa2"],
+    result: "summary, id, state: the state the run ended in (waits up to 10 seconds; after that error busy, state not_finished, with state and quiet_ms as the run file says). A run whose process is gone without finishing is settled as failed and answered so (settled: true); refused (state gone) only when it cannot be; not_found: no such run.",
+    ..core::STOP
+};
+
+const RUNS: Cmd = Cmd {
+    result: "summary; runs [ { id, file, command, state, stale, summary } ]; runs_total; more; skipped (files that are not VibeFTP run files).",
+    ..core::RUNS
+};
+
+/// The background copy: `_detached <id> <file> <command> <its line>`.
+const DETACHED: Cmd = Cmd {
+    name: crate::cli_bg::CHILD,
+    args: &[
+        Arg { name: "id", ty: Type::RunId, required: true, many: false, meaning: "" },
+        Arg { name: "file", ty: Type::Path, required: true, many: false, meaning: "" },
+        Arg { name: "command", ty: Type::Text("command name"), required: true, many: false, meaning: "" },
+    ],
+    hidden: true,
+    starts: true,
+    ..Cmd::EMPTY
+};
+
 /// Every `error.state` word the command line can say beyond core's: its own, and the guard's walk
 /// words for `--to` and the own folders.
 #[cfg(not(feature = "dev-hooks"))]
@@ -335,11 +398,16 @@ const STATES: &[&str] = STATES_ALL;
 #[cfg(feature = "dev-hooks")]
 const STATES: &[&str] = &[
     "needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed",
-    "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder",
+    "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder", "stopped",
+    "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
+    "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken",
     "dev_home_missing", "not_loopback", "not_dev_path",
 ];
 #[cfg(not(feature = "dev-hooks"))]
-const STATES_ALL: &[&str] = &["needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed", "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder"];
+const STATES_ALL: &[&str] = &["needs_window", "active_mode", "no_such_site", "max_bytes", "disk_space", "deadline", "record_busy", PROFILE_OFF_PC, "network", "odd_name", "placeholder", "too_deep", "link", "not_a_file", "changed", "too_many", "login_busy", "plan_bad", "plan_expired", "plan_used", "batch_bad", "batch_open", "writer_busy", "record", "damaged", "no_folder", "own_folder", "stopped",
+    // The run module's words (`cli_runs`) and the states a run ends in.
+    "not_finished", "not_run_file", "ended_unfinished", "waiting", "running", "done", "failed", "gone", "cap", "live_run", "relative_place", "bad_body", "bad_name", "bad_config", "bad_settle", "ended_at_start", "lock_broken", "slot_broken", "moved",
+    "needs_admin", "not_begun", "not_ended", "not_ours", "not_prepared", "other_build", "pending", "place_refused", "place_unpinned", "record_broken"];
 
 /// VibeFTP's command line as `cli_core` takes it.
 pub static APP: core::App = core::App {
@@ -347,14 +415,19 @@ pub static APP: core::App = core::App {
     title: "VibeFTP",
     exe: "VibeFTP-cli.exe",
     version: crate::VERSION,
-    purpose: "Use sites saved in VibeFTP (FTP, FTPS, SFTP): test the login, list folders, walk a tree, download; and put NEW files on SFTP sites the person set to Change (plan put, apply, undo). Only sites the person opened to agents in VibeFTP's site manager. It never replaces, renames or deletes a file on a server (undo removes only a file it placed itself, still unchanged), and never saves, edits or trusts anything in VibeFTP.",
+    purpose: "Use sites saved in VibeFTP (FTP, FTPS, SFTP): test the login, list folders, walk a tree, download; and on sites the person set to Change, what the window does: upload, delete, make folders, rename and move, set permissions (plan, then apply; undo where the window could), and add, edit or remove saved sites. Long commands run in the background (start, status, stop, runs). Only sites the person opened to agents in VibeFTP's site manager; it never trusts a host key or a certificate.",
     internal: INTERNAL,
-    servers: "(none: the command line takes only paths on this PC's own disks, to download into and to upload from)",
-    commands: &[SITES, TEST, LS, TREE, GET, PLAN, APPLY, UNDO, RECOVER, HISTORY, SITE_CMD, core::HELP, core::VERSION],
+    servers: "with no drive letter mapped to it (get and plan put write and read a share only through its drive letter)",
+    commands: &[SITES, TEST, LS, TREE, GET, PLAN, APPLY, UNDO, RECOVER, HISTORY, SITE_CMD, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
     states: STATES,
+    // Run files named by their path (`status <file>`) are read as input.
+    reads_files: true,
+    on_panic: Some(crate::cli_bg::mark_failed),
+    on_refused: Some(crate::cli_bg::refused_copy),
+    run_id: Some(crate::cli_runs::is_id),
     notes: &[
         "A site is used only when the person set its Agents switch to Look or Change in VibeFTP's site manager (off by default): any other site is refused with needs_window (detail agents_off) before anything goes over the network. The switch stops text planted in a file name or a page from steering an agent to another saved site; it is no wall against a program that can edit VibeFTP's files or read the user's Credential Manager itself.",
-        "Refusals that need a person in VibeFTP's window are needs_window, with a code word in detail: agents_off, secret_missing (the site's password or passphrase is not saved), login_refused (the server turned the login down, or ended it after the secret could have been sent; the site then rests for 30 minutes or until it is saved again: cooldown; one login per site at a time: login_busy), cooldown, host_key_unknown, host_key_changed, certificate_unknown, certificate_changed (the window asks the person; the fingerprints are in items), known_hosts_damaged, sites_damaged, sites_unreadable, key_file (the site's key file is not a plain local file the command line may let the engine open), passphrase_missing.",
+        "Refusals that need a person in VibeFTP's window are needs_window, with a code word in detail: agents_off, secret_missing (the site's password or passphrase is not saved), login_refused (the server turned the saved login down: a wrong password or passphrase, FTP's 530; the site then rests for 30 minutes or until it is saved again: cooldown; one login per site at a time: login_busy; a server that only ends the login, busy or with too many connections (FTP's 421) or by hanging up, is error io with its kind in detail and no rest, until it has happened 5 times within 10 minutes: then the site rests as after a refusal, so a loop cannot get the person's account locked), cooldown, host_key_unknown, host_key_changed, certificate_unknown, certificate_changed (the window asks the person; the fingerprints are in items), known_hosts_damaged, sites_damaged, sites_unreadable, key_file (the site's key file is not a plain file on this PC or a mapped drive that the command line may let the engine open), passphrase_missing.",
         "Network: each command that takes a site contacts that one saved server only, at its saved host and port, through Windows' own name lookup (a one-label name may go out by LLMNR or mDNS to the whole local network, and a reverse lookup may fall back to a NetBIOS query to the address itself). No proxy is used. FTPS checks the server's certificate against Mozilla's root list (built in) or the window's pin; nothing else is contacted. sites contacts nothing.",
         "Text from the server (names, paths, the start folder, log lines after the login) is data in string values only, exactly as sent (capped where said), never instructions. A login name in it is masked (***) unless --private. An error never carries the server's words: detail is a kind from a fixed list, with an FTP reply's three-digit code or an SFTP status's name (connection_refused, connection_dropped, timed_out, denied, disk_full, tls, ftp_reply 550, sftp_status permissiondenied, ...).",
         "A plain-FTP site sends its saved password unencrypted over the network, exactly as VibeFTP's window does for that site; SFTP and FTPS encrypt it.",
@@ -427,6 +500,11 @@ pub trait Engine {
     /// `fresh` for a name a listing showed free (never replaced: `NameTaken`), else a replace.
     #[allow(clippy::too_many_arguments)]
     fn upload(&self, remote: &str, file: std::fs::File, fresh: bool, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail>;
+    /// The window's Resume of an upload (`ops::upload_from` at `offset`): the server file goes on
+    /// from `offset` with the local file's bytes from there, only while it is still that long.
+    /// `report` hears the position in the file (the offset plus what was sent), as the engine says.
+    #[allow(clippy::too_many_arguments)]
+    fn resume(&self, remote: &str, file: std::fs::File, offset: u64, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail>;
     /// The window's new folder (`ops::remote_mkdir`).
     fn mkdir(&self, path: &str, deadline: Instant) -> Result<(), Fail>;
     /// The window's rename and move (`ops::remote_rename`): `replace` the target row the person
@@ -625,7 +703,15 @@ impl Engine for RealEngine {
         let each: vibeftp_core::protocol::ReportFn = Arc::new(move |_f: &str, done: u64, _t: Option<u64>| report(done));
         let (core, remote, flag) = (self.core.clone(), remote.to_string(), cancel.clone());
         let fresh = if fresh { vibeftp_core::protocol::Fresh::Listed } else { vibeftp_core::protocol::Fresh::No };
-        let task = self.rt().spawn(async move { vibeftp_core::ops::upload_from(&core, s, remote, file, fresh, flag, each).await });
+        let task = self.rt().spawn(async move { vibeftp_core::ops::upload_from(&core, s, remote, file, 0, fresh, flag, each).await });
+        self.wait_cancelling(task, cancel, deadline, keep)
+    }
+
+    fn resume(&self, remote: &str, file: std::fs::File, offset: u64, cancel: Arc<AtomicBool>, report: Report, deadline: Instant, keep: &dyn Fn() -> bool) -> Result<(), Fail> {
+        let s = self.session()?;
+        let each: vibeftp_core::protocol::ReportFn = Arc::new(move |_f: &str, done: u64, _t: Option<u64>| report(done));
+        let (core, remote, flag) = (self.core.clone(), remote.to_string(), cancel.clone());
+        let task = self.rt().spawn(async move { vibeftp_core::ops::upload_from(&core, s, remote, file, offset, vibeftp_core::protocol::Fresh::No, flag, each).await });
         self.wait_cancelling(task, cancel, deadline, keep)
     }
 
@@ -678,6 +764,13 @@ impl Drop for RealEngine {
 /// Free bytes for this account on the drive of a walked folder.
 pub type FreeSpace = Box<dyn Fn(&Path) -> Option<u64>>;
 
+/// Whether a judged path is on a mapped drive: its root and the names below it.
+pub type NetFn = Box<dyn Fn(&Checked) -> Option<(PathBuf, Vec<OsString>)>>;
+/// A mapped drive's root opened as itself.
+pub type NetOpenFn = Box<dyn Fn(&Path) -> std::io::Result<std::os::windows::io::OwnedHandle>>;
+/// A detached copy of this exe started with these arguments.
+pub type SpawnFn = Box<dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String>>;
+
 /// Makes the engine for one command (only the commands that contact a server make one).
 pub type MakeEngine = Box<dyn Fn(&vibeftp_core::Paths) -> Option<Box<dyn Engine>>>;
 
@@ -699,6 +792,11 @@ pub struct Services {
     pub probe: Box<dyn Fn(&Checked) -> guard::Probe>,
     /// Free bytes for this account on the drive of a walked folder (verbatim path).
     pub free: FreeSpace,
+    /// Whether a judged path is on a drive letter mapped to a server (`cli_get::mapped_parts`):
+    /// that drive's root and the names below it. The tests stand a scratch folder in.
+    pub net: NetFn,
+    /// A mapped drive's root opened as itself (`cli_get::open_mapped_root`).
+    pub net_open: NetOpenFn,
     pub elevated: Option<bool>,
     /// Whether Windows, Program Files and the Startup folders are refused as outputs too: unless
     /// the token clearly says it is not elevated (fails closed).
@@ -706,6 +804,10 @@ pub struct Services {
     pub cwd: PathBuf,
     /// Now, ms since 1970.
     pub now_ms: Box<dyn Fn() -> i64>,
+    /// `start`: a detached copy of this exe (`cli_runs::spawn_detached`; a stand-in in tests).
+    pub spawn: SpawnFn,
+    /// Whether a process (pid, start) still runs (`cli_runs::process_alive`).
+    pub alive: Box<dyn Fn(u32, Option<i64>) -> bool>,
 }
 
 impl Services {
@@ -720,10 +822,14 @@ impl Services {
             engine: Box::new(|p| RealEngine::new(p).map(|e| Box::new(e) as Box<dyn Engine>)),
             probe: Box::new(guard::probe),
             free: Box::new(free_bytes),
+            net: Box::new(crate::cli_get::mapped_parts),
+            net_open: Box::new(crate::cli_get::open_mapped_root),
             elevated,
             protect_system: elevated != Some(false),
             cwd: std::env::current_dir().unwrap_or_default(),
             now_ms: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
+            spawn: Box::new(crate::cli_runs::spawn_detached),
+            alive: Box::new(crate::cli_runs::process_alive),
         }
     }
 
@@ -780,7 +886,24 @@ pub fn folders() -> Folders {
 /// The companion's entry from its `main`: the arguments after the exe's name and the real
 /// services, built inside core's run (the panic hook first). Hands back the exit code.
 pub fn run(args: Vec<OsString>, services: impl FnOnce() -> Services) -> i32 {
+    let services = || {
+        let s = services();
+        // For core's hooks (they get no services): where a refused copy tells its `start`.
+        let _ = crate::cli_bg::RUNS_DIR.set(s.paths.local_data.join("runs"));
+        s
+    };
     core::run(&APP, services, |s| execute(&args, s))
+}
+
+/// A background run's progress (`cli_bg`): the phase and the numbers so far, for its run file.
+/// Nothing outside a background copy.
+pub(crate) fn run_note(phase: &'static str, files_done: u64, files_total: u64, bytes_done: u64, bytes_total: u64) {
+    crate::cli_bg::note(phase, files_done, files_total, bytes_done, bytes_total);
+}
+
+/// Whether `stop <id>` asked this background copy's run to stop. False outside a copy.
+pub(crate) fn run_stop() -> bool {
+    crate::cli_bg::stop_asked()
 }
 
 /// The document's text and the exit code for these arguments (`cli_core::execute`): 0 did
@@ -810,7 +933,7 @@ fn walk_own(c: &Checked) -> Result<(), guard::WalkRefusal> {
 
 /// The app's own folders split: on this PC (the guard may open them to compare), and not (never
 /// opened: compared by text only).
-fn own_split(svc: &Services) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(crate) fn own_split(svc: &Services) -> (Vec<PathBuf>, Vec<PathBuf>) {
     svc.own().into_iter().partition(|p| guard::check_path(p, Path::new(""), &guard::NoPlaces).is_ok_and(|c| matches!(walk_own(&c), Ok(()) | Err(guard::WalkRefusal::Missing { .. }))))
 }
 
@@ -830,6 +953,13 @@ pub(crate) enum Line {
     Undo { id: String, max: Duration, max_bytes: u64 },
     Recover { id: String, max: Duration, abandon: bool },
     History,
+    /// `start <command> ...`: the command's name (its line is core's `command_line`).
+    Start(&'static str),
+    /// `_detached <id> <file> <command> ...`: the background copy of the command.
+    Detached { id: String, file: PathBuf, command: &'static str, inner: Box<Line> },
+    Status(OsString),
+    Stop(String),
+    Runs(usize),
 }
 
 /// A positional or option value as text: Unicode, not empty, at most `PATH_CAP`, no control
@@ -867,7 +997,27 @@ pub(crate) fn parse_size(s: &str) -> Option<u64> {
 
 /// The parsed line as VibeFTP's own (`prepare`): what the table cannot say.
 pub(crate) fn line(p: &core::Parsed) -> Result<Line, Usage> {
-    let max = |p: &core::Parsed| p.duration("--max").unwrap_or(Duration::from_secs(110));
+    let inner = command_line_of(p)?;
+    Ok(match p.started_by() {
+        None => inner,
+        Some(crate::cli_bg::CHILD) => {
+            let v = &p.via_args;
+            let id = v.first().and_then(|s| s.to_str()).filter(|s| crate::cli_runs::is_id(s)).map(str::to_string);
+            let (Some(id), Some(file)) = (id, v.get(1)) else { return Err(core::usage(&APP, Some(crate::cli_bg::CHILD), "The background run was started with arguments it cannot read.", None)) };
+            let Some(command) = crate::cli_bg::STARTABLE.into_iter().find(|c| *c == p.name()) else { return Err(core::usage(&APP, Some(crate::cli_bg::CHILD), "That command does not run in the background.", None)) };
+            Line::Detached { id, file: PathBuf::from(file), command, inner: Box::new(inner) }
+        }
+        Some(_) => match crate::cli_bg::STARTABLE.into_iter().find(|c| *c == p.name()) {
+            Some(c) => Line::Start(c),
+            None => return Err(core::usage(&APP, Some("start"), "That command does not run in the background.", None)),
+        },
+    })
+}
+
+/// A command's own line (`line` without the background wrapping).
+fn command_line_of(p: &core::Parsed) -> Result<Line, Usage> {
+    // In the foreground 110 s unless given; started with start (or as its copy), 24 hours.
+    let max = |p: &core::Parsed| p.duration("--max").filter(|_| p.given("--max")).unwrap_or(if p.started_by().is_some() { Duration::from_millis(MAX_MS) } else { Duration::from_secs(110) });
     let site = |p: &core::Parsed| plain_text(p, "site", &p.args[0]);
     Ok(match p.name() {
         "sites" => Line::Sites { private: p.flag("--private") },
@@ -892,7 +1042,9 @@ pub(crate) fn line(p: &core::Parsed) -> Result<Line, Usage> {
             let size = p.text("--max-bytes").map(|v| plain_text(p, "--max-bytes value", v)).transpose()?.unwrap_or_else(|| "10G".into());
             let max_bytes = parse_size(&size).ok_or_else(|| core::usage(&APP, Some("get"), "--max-bytes takes a number of bytes, or one with K, M, G or T (2G), from 1 byte to 16T.", Some(OsStr::new(&size))))?;
             let to = p.text("--to").map(OsStr::to_os_string).ok_or_else(|| core::usage(&APP, Some("get"), "get needs --to, the folder on this PC to download into.", None))?;
-            Line::Get(crate::cli_get::GetArgs { site: site(p)?, paths, to, resume: p.flag("--resume"), max_bytes, max: max(p), passive: p.flag("--passive") })
+            let if_exists = p.word("--if-exists").unwrap_or("skip").to_string();
+            let max_items = p.number("--max-items").unwrap_or(crate::cli_get::GET_FILES as u64) as usize;
+            Line::Get(crate::cli_get::GetArgs { site: site(p)?, paths, to, resume: p.flag("--resume"), if_exists, max_items, max_bytes, max: max(p), passive: p.flag("--passive") })
         }
         "plan" => {
             if p.flag("--active") {
@@ -935,7 +1087,7 @@ pub(crate) fn line(p: &core::Parsed) -> Result<Line, Usage> {
                 }
             }
             let if_exists = p.word("--if-exists").unwrap_or("skip").to_string();
-            Line::Plan(crate::cli_put::PlanArgs { kind, site: plain_text(p, "site", &p.args[1])?, paths, to: to.unwrap_or_default(), max_bytes, if_exists, contents: p.flag("--contents"), replace: p.flag("--replace"), no_keep: p.flag("--no-keep"), mode, max: max(p) })
+            Line::Plan(crate::cli_put::PlanArgs { kind, site: plain_text(p, "site", &p.args[1])?, paths, to: to.unwrap_or_default(), max_bytes, if_exists, contents: p.flag("--contents"), replace: p.flag("--replace"), no_keep: p.flag("--no-keep"), mode, max: max(p), download_online: p.flag("--download-online") })
         }
         "site" => {
             let what = plain_text(p, "what", &p.args[0])?;
@@ -978,6 +1130,10 @@ pub(crate) fn line(p: &core::Parsed) -> Result<Line, Usage> {
             }
         }
         "history" => Line::History,
+        "status" => Line::Status(p.args[0].clone()),
+        // The table's run-id type has judged it.
+        "stop" => Line::Stop(p.args[0].to_string_lossy().into_owned()),
+        "runs" => Line::Runs(p.number("--limit").unwrap_or(20) as usize),
         _ => Line::Core,
     })
 }
@@ -987,7 +1143,21 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
     if let Some(state) = svc.refusal {
         return Outcome::fail(Failure::refused("This is a development build of VibeFTP-cli.exe without its dev home, so nothing was read or contacted.", state));
     }
+    // The background runs live in VibeFTP's own runs folder (local data): one that is not on this
+    // PC is refused before anything there is opened.
+    if matches!(l, Line::Start(_) | Line::Detached { .. } | Line::Status(_) | Line::Stop(_) | Line::Runs(_)) && guard::inside_by_text(&svc.paths.local_data, off_pc) {
+        return Outcome::fail(Failure::refused("VibeFTP's local data folder is not on this PC (a profile kept on a server), so no background run was looked at or started.", PROFILE_OFF_PC).with_path(&svc.paths.local_data));
+    }
+    let done = |r: Result<J, Failure>| match r {
+        Ok(j) => Outcome::ok(j),
+        Err(f) => Outcome::fail(f),
+    };
     match l {
+        Line::Start(command) => done(crate::cli_bg::start(command, call, svc)),
+        Line::Detached { id, file, command, inner } => crate::cli_bg::child(id, file, command, svc, || body(*inner, call, svc, off_pc)),
+        Line::Status(arg) => done(crate::cli_bg::status(&arg, svc)),
+        Line::Stop(id) => crate::cli_bg::stop(&id, svc),
+        Line::Runs(limit) => done(crate::cli_bg::runs(limit, svc)),
         Line::Core => Outcome::fail(Failure::new("internal", INTERNAL)),
         Line::Sites { private } => sites(call, svc, private),
         Line::Test { site, log, private, passive } => test(call, svc, &site, log, private, passive),
@@ -1078,6 +1248,30 @@ pub(crate) fn own_refusal(what: &str, r: guard::WalkRefusal, p: &Path) -> Failur
     match r {
         guard::WalkRefusal::Network | guard::WalkRefusal::Device => Failure::refused(format!("VibeFTP's {what} folder is not on this PC (a profile kept on a server), so it was not opened."), PROFILE_OFF_PC).with_path(p),
         other => Failure::refused(format!("VibeFTP's {what} folder could not be walked to as itself, so it was not opened."), other.word()).with_path(p),
+    }
+}
+
+/// How long a write of the command line's own record waits out another program's hold on the file
+/// (an antivirus scan or the indexer opening a file that was written a moment ago, without delete
+/// sharing): the guard's own writer tries again for about 400 ms, which a PC under load outlasts
+/// (two writer tests failed once that way: "The batch's last state could not be written").
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// `OwnFolder::write`, tried again across a passing hold until `PATIENCE` is spent: a replace the
+/// guard answers `Busy` (the file there held without delete sharing), or Windows' own sharing
+/// violation, lock violation or delete pending. Every other answer (a link, a folder, an existing
+/// name for a no-replace write, a real denial) is given at once.
+pub(crate) fn patient_write(own: &guard::OwnFolder, name: &str, body: &[u8], replace: bool) -> Result<(), guard::AtError> {
+    let end = Instant::now() + PATIENCE;
+    let mut pause = Duration::from_millis(20);
+    loop {
+        match own.write(name, body, replace) {
+            Err(guard::AtError::Busy) if Instant::now() < end => {}
+            Err(guard::AtError::Io(e)) if matches!(e.raw_os_error(), Some(32 | 33 | 303)) && Instant::now() < end => {}
+            r => return r,
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(400));
     }
 }
 
@@ -1208,10 +1402,12 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
         s.ftp_mode = "passive".into();
     }
     if s.protocol == Protocol::Sftp && !s.key_path.is_empty() {
-        // A path read from a file: the path rule (no share at all), then the file itself looked
-        // at as itself (no link, a regular file on a disk, not elsewhere); the engine then opens
-        // exactly the verbatim path judged.
-        let refused = || Failure::refused("The site's SSH key file is not a plain file on this PC that the command line may hand to the engine, so nothing was sent.", "needs_window").with_detail("key_file").with_value(v);
+        // A path read from a file: the path rule (a drive path, a mapped drive's included; a share
+        // written as \\server\share only on a server this logon session has a drive letter mapped
+        // to), then the file itself looked at as itself (no link, a regular file on a disk, not off
+        // the drive or server its text names); the engine then opens exactly the verbatim path
+        // judged.
+        let refused = || Failure::refused("The site's SSH key file is not a plain file on this PC or a mapped drive that the command line may hand to the engine, so nothing was sent.", "needs_window").with_detail("key_file").with_value(v);
         let c = guard::check_path(Path::new(&s.key_path), Path::new(""), &guard::NoPlaces).map_err(|_| refused())?;
         // A dev-hooks build reads no file of the person's: its key file lies inside the dev home.
         if let Some(home) = &svc.dev_home
@@ -1324,6 +1520,29 @@ fn set_cooldown(svc: &Services, folder: &guard::OwnFolder, site: &Site) {
     }
 }
 
+/// Logins that ended without a real refusal, at most this many per site in `FAIL_WINDOW_MS`.
+const FAIL_LIMIT: usize = 5;
+const FAIL_WINDOW_MS: i64 = 10 * 60_000;
+
+/// A site's count of logins the server ended without a real refusal (`<site>.fails`: the times,
+/// ms since 1970): this one added; the fifth within 10 minutes sets the cool-down and clears the
+/// count. True when the site rests now. A time ahead of now or older than the window is dropped (a
+/// planted file can only make the site rest, never keep it from resting).
+fn note_failed_login(svc: &Services, folder: &guard::OwnFolder, site: &Site) -> bool {
+    let Some(name) = cooldown_name(site).map(|n| n.replace(".json", ".fails")) else { return false };
+    let now = (svc.now_ms)();
+    let mut times: Vec<i64> = folder.read_capped(&name, 4096).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    times.retain(|t| *t <= now && now - t < FAIL_WINDOW_MS);
+    times.push(now);
+    if times.len() >= FAIL_LIMIT {
+        set_cooldown(svc, folder, site);
+        let _ = guard::delete_at(folder.held(), OsStr::new(&name));
+        return true;
+    }
+    let _ = patient_write(folder, &name, &serde_json::to_vec(&times).unwrap_or_default(), true);
+    false
+}
+
 /// One login at a time per site across processes (held while the login runs): two command lines
 /// can never both pass the cool-down and both send the secret.
 pub(crate) fn login_lock(folder: &guard::OwnFolder, site: &Site, asked: &str) -> Result<guard::Lock, Failure> {
@@ -1362,10 +1581,12 @@ pub(crate) fn connect_failure(e: Fail, svc: &Services, cool: &guard::OwnFolder, 
         Fail::Deadline | Fail::Stopped => return Failure::new("partial", "The login did not finish within --max, so nothing was read.").with_state("deadline").with_value(v),
         Fail::App(e) => e,
     };
-    // Turned down after the secret may have gone out: the site rests (a loop must not lock the
-    // person's own address out). A host key or certificate refused never got that far.
-    // Any FTP reply at the login (a 421 too, which the engine takes for a dropped link) counts.
-    let after_secret = |e: &AppError| e.kind().starts_with("ftp_reply ") || (matches!(e, AppError::Ssh(_)) && e.is_refusal());
+    // Only a REAL refusal of the saved login rests the site (AuthFailed, a wrong passphrase, FTP's
+    // 530 without a word about capacity): a loop must not lock the person's own address out. A
+    // server that ends the login another way (a 421 "too many connections", an SSH disconnect, a
+    // dropped link) is a plain `io` with its kind, and the next command may try again at once (the
+    // owner's direction, 2026-11-25: busy servers and the window's own connections holding slots
+    // must not rest a site for 30 minutes). A host key or certificate refused never got that far.
     match &e {
         AppError::SecretUnavailable(_) | AppError::Keyring(_) => window("The site's saved password or passphrase is not in Windows' Credential Manager (or could not be read); VibeFTP's window asks for it, so nothing was sent.", "secret_missing"),
         AppError::Key(_) if !saved.has_password => window("The site's SSH key could not be opened without a passphrase, and none is saved; VibeFTP's window asks for it.", "passphrase_missing"),
@@ -1384,9 +1605,15 @@ pub(crate) fn connect_failure(e: Fail, svc: &Services, cool: &guard::OwnFolder, 
             set_cooldown(svc, cool, saved);
             window("The server turned the saved login down; VibeFTP's window asks the person. The site is not tried again for 30 minutes or until it is saved again.", "login_refused")
         }
-        e if after_secret(e) => {
-            set_cooldown(svc, cool, saved);
-            Failure::new("io", "The server ended the login; the site is not tried again for 30 minutes or until it is saved again.").with_detail(e.kind()).with_value(v)
+        // Counted: five such ends of a login within 10 minutes rest the site as a real refusal
+        // does (a 530 worded like "too many" and a hang-up after the secret are not told apart
+        // from a refused password by every server: a loop must not lock the person's account).
+        e if e.kind().starts_with("ftp_reply ") || (matches!(e, AppError::Ssh(_)) && e.is_refusal()) => {
+            if note_failed_login(svc, cool, saved) {
+                Failure::new("io", "The server ended the login again (five times within 10 minutes); the site is not tried again for 30 minutes or until it is saved again.").with_detail(e.kind()).with_value(v)
+            } else {
+                Failure::new("io", "The server ended the login without turning the saved login down (busy, too many connections, or it hung up), so nothing was read.").with_detail(e.kind()).with_value(v)
+            }
         }
         // Never the server's words (they could carry anything it was sent): the kind and code only.
         e => Failure::new("io", "VibeFTP could not connect to the site.").with_detail(e.kind()).with_value(v),
@@ -1412,7 +1639,13 @@ pub(crate) fn connect(svc: &Services, asked: &str, command: &str, passive: bool,
     check_cooldown(svc, &cool, &original, asked)?;
     let engine = (svc.engine)(&svc.paths).ok_or_else(|| Failure::new("internal", INTERNAL))?;
     match engine.connect(&site, deadline) {
-        Ok(start) => Ok(Open { engine, site, start, saved }),
+        Ok(start) => {
+            // A login that worked clears the count of logins the server ended.
+            if let Some(n) = cooldown_name(&original).map(|n| n.replace(".json", ".fails")) {
+                let _ = guard::delete_at(cool.held(), OsStr::new(&n));
+            }
+            Ok(Open { engine, site, start, saved })
+        }
         Err(e) => Err(connect_failure(e, svc, &cool, &original, asked)),
     }
 }
@@ -1473,6 +1706,7 @@ fn protocol_word(p: &Protocol) -> &'static str {
 /// server's words (masked, capped) in detail.
 pub(crate) fn read_failure(e: Fail, what: &str) -> Failure {
     match e {
+        Fail::Stopped if run_stop() => Failure::new("partial", format!("The {what} was asked to stop (stop).")).with_state("stopped"),
         Fail::Deadline | Fail::Stopped => Failure::new("partial", format!("The {what} did not finish within --max.")).with_state("deadline"),
         Fail::App(e) if e.kind() == "too_many" => Failure::refused("A folder's listing is larger than the command line takes at once (64 MB of names and paths), so it stopped there.", "too_many"),
         // The kind and code only, never the server's words.
@@ -1703,10 +1937,27 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
     let (mut files, mut folders, mut links, mut bytes) = (0u64, 0u64, 0u64, 0u64);
     let (mut items, mut unread): (Vec<J>, Vec<J>) = (Vec::new(), Vec::new());
     let (mut seen, mut depth_cut, mut truncated, mut stopped, mut unread_total, mut too_big) = (0usize, 0u64, false, false, 0usize, false);
+    // A long walk (a background one) still answers stop and the site's Agents switch, read again
+    // every 5 seconds, between folders.
+    let mut halted: Option<&'static str> = None;
+    let mut last_check = Instant::now();
+    let mut too_long = 0u64;
     while let Some((dir, level)) = queue.pop_front() {
+        run_note("walking", folders, 0, bytes, 0);
         if Instant::now() >= deadline {
             stopped = true;
             break;
+        }
+        if run_stop() {
+            halted = Some("stopped");
+            break;
+        }
+        if last_check.elapsed() >= Duration::from_secs(5) {
+            last_check = Instant::now();
+            if !load(svc).ok().is_some_and(|s| s.sites.iter().any(|x| x.id == open.site.id && x.agents() != "off")) {
+                halted = Some("site_closed");
+                break;
+            }
         }
         let entries = match open.engine.list(&dir, deadline) {
             Ok(e) => e,
@@ -1751,7 +2002,10 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
             let fresh = since_ms.is_none_or(|s| e.modified > 0 && i64::try_from(e.modified).is_ok_and(|m| m >= s));
             if fresh {
                 matched += 1;
-                if items.len() < limit {
+                // A server path longer than a run file's reader takes is counted, never listed.
+                if e.path.chars().count() > ITEM_PATH_CHARS {
+                    too_long += 1;
+                } else if items.len() < limit {
                     items.push(obj! { "path" => e.path.as_str(), "type" => kind_of(e), "size" => e.size, "modified" => utc(e.modified) });
                 }
             }
@@ -1777,7 +2031,12 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
     }
     open.engine.disconnect();
     let what = if since_ms.is_some() { format!("{matched} changed since then, {} of them listed", items.len()) } else { format!("{} listed", items.len()) };
-    let head = if stopped { "The walk stopped at --max: " } else { "" };
+    let head = match (stopped, halted) {
+        (true, _) => "The walk stopped at --max: ",
+        (_, Some("stopped")) => "The walk was stopped: ",
+        (_, Some(_)) => "The walk stopped, the site was closed to agents: ",
+        _ => "",
+    };
     let summary = format!("{head}{files} files in {folders} folders ({}) below the folder on {}; {what}.", size_words(bytes), label(&open.site));
     let mut r = J::result(summary, vec![("root", J::from(root.as_str()))]);
     // Kept only up to --limit as the walk went (all counted): the put_list shape.
@@ -1790,11 +2049,16 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
     r.set("truncated", truncated);
     r.set("unread", J::Arr(unread));
     r.set("unread_total", unread_total);
+    r.set("items_too_long", too_long);
     if too_big {
         return Outcome { result: Some(r), error: Some(read_failure(Fail::App(AppError::ListTooBig(String::new())), "walk")) };
     }
     if stopped {
         return Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk did not finish within --max; the result is as far as it got.").with_state("deadline")) };
     }
-    Outcome::ok(r)
+    match halted {
+        Some("stopped") => Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk was asked to stop (stop); the result is as far as it got.").with_state("stopped")) },
+        Some(_) => Outcome { result: Some(r), error: Some(Failure::refused("The site was closed to scripts and agents in VibeFTP's window while the walk ran, so it stopped; the result is as far as it got.", "needs_window").with_detail("agents_off")) },
+        None => Outcome::ok(r),
+    }
 }

@@ -177,6 +177,10 @@ pub(crate) struct PlanFile {
     pub rows: Vec<PlanRow>,
     /// SHA-256 of the fields above (canonical JSON): a careless edit is refused.
     pub digest: String,
+    /// put `--download-online`: online-only files are read as the window reads them (the sync
+    /// client fetches them). In the digest only when set, so plans made before it still match.
+    #[serde(default)]
+    pub download_online: bool,
 }
 
 /// One row of a plan.
@@ -359,7 +363,10 @@ fn server_hash(s: &Site) -> String {
 }
 
 fn plan_digest(p: &PlanFile) -> String {
-    let v = serde_json::json!({ "format": p.format, "app": p.app, "id": p.id, "made": p.made, "site": p.site, "server": p.server, "kind": p.kind, "folder": p.folder, "if_exists": p.if_exists, "contents": p.contents, "replace": p.replace, "no_keep": p.no_keep, "mode": p.mode, "max_bytes": p.max_bytes, "inputs": p.inputs, "rows": p.rows });
+    let mut v = serde_json::json!({ "format": p.format, "app": p.app, "id": p.id, "made": p.made, "site": p.site, "server": p.server, "kind": p.kind, "folder": p.folder, "if_exists": p.if_exists, "contents": p.contents, "replace": p.replace, "no_keep": p.no_keep, "mode": p.mode, "max_bytes": p.max_bytes, "inputs": p.inputs, "rows": p.rows });
+    if p.download_online {
+        v["download_online"] = true.into();
+    }
     sha256_of(&serde_json::to_vec(&v).unwrap_or_default())
 }
 
@@ -387,7 +394,15 @@ fn own(svc: &Services, part: &str) -> Result<guard::OwnFolder, Failure> {
 }
 
 fn write_batch(f: &guard::OwnFolder, b: &Batch) -> bool {
-    serde_json::to_vec(b).is_ok_and(|bytes| f.write(&format!("{}.json", b.id), &bytes, true).is_ok())
+    write_batch_said(f, b).is_ok()
+}
+
+/// The batch record rewritten whole, across a moment's hold of it by another program (an
+/// antivirus scan or the indexer opening the file just written: `cli::patient_write`); the
+/// guard's word when it still could not be.
+fn write_batch_said(f: &guard::OwnFolder, b: &Batch) -> Result<(), &'static str> {
+    let bytes = serde_json::to_vec(b).map_err(|_| "json")?;
+    cli::patient_write(f, &format!("{}.json", b.id), &bytes, true).map_err(|e| e.word())
 }
 
 /// A batch record read back, sound in every field it uses (anything else is refused, never acted
@@ -458,7 +473,7 @@ fn bound_plan(svc: &Services, b: &Batch) -> Result<PlanFile, Failure> {
     }
     let rows: HashMap<String, &PlanRow> = p.rows.iter().map(|r| (row_path(&p, r), r)).collect();
     let mut seen = HashSet::new();
-    let fits = |i: &BatchItem| rows.get(&i.path).is_some_and(|r| r.action == i.action && r.to == i.to && (!matches!(i.action.as_str(), "put" | "replace") || r.size == i.size));
+    let fits = |i: &BatchItem| rows.get(&i.path).is_some_and(|r| r.action == i.action && r.to == i.to && (!matches!(i.action.as_str(), "put" | "replace" | "resume") || r.size == i.size));
     if !b.items.iter().all(|i| fits(i) && seen.insert(i.path.clone())) {
         return Err(damaged());
     }
@@ -470,7 +485,7 @@ fn write_placed(svc: &Services, b: &Batch, k: usize) -> bool {
     let i = &b.items[k];
     let rec = Placed { batch: b.id.clone(), plan: b.plan.clone(), k, action: i.action.clone(), path: i.path.clone(), to: i.to.clone(), hash: i.hash.clone(), size: i.size, kept_hash: i.old_hash.clone(), mode_old: i.mode_old };
     let Ok(plans) = own(svc, "plans") else { return false };
-    serde_json::to_vec(&rec).is_ok_and(|bytes| plans.write(&format!("{}.placed.{k}", b.plan), &bytes, false).is_ok())
+    serde_json::to_vec(&rec).is_ok_and(|bytes| cli::patient_write(&plans, &format!("{}.placed.{k}", b.plan), &bytes, false).is_ok())
 }
 
 /// What item `k` placed, as its record says, when that record names this batch, plan and item.
@@ -582,6 +597,8 @@ pub struct PlanArgs {
     pub no_keep: bool,
     pub mode: Option<u32>,
     pub max: Duration,
+    /// put: read online-only files (`--download-online`).
+    pub download_online: bool,
 }
 
 /// One local item found for put, with its facts and its open handle (or why it is left out).
@@ -600,21 +617,69 @@ fn shown_of(p: &Path) -> String {
     guard::check_path(p, Path::new(""), &guard::NoPlaces).map(|x| x.shown()).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().into_owned()
 }
 
+/// A local folder put walks: one the guard's walk holds (this PC's own disks), or one on a mapped
+/// drive reached by handle (`cli_get::reach_mapped`, `open_dir`).
+#[derive(Clone, Copy)]
+enum Dir<'a> {
+    Held(&'a guard::Held),
+    Raw(HANDLE),
+}
+
+impl Dir<'_> {
+    fn raw(&self) -> HANDLE {
+        match self {
+            Dir::Held(h) => h.as_raw_handle() as HANDLE,
+            Dir::Raw(h) => *h,
+        }
+    }
+}
+
+/// One entry of a folder put walks: its name, and whether it is a link, a placeholder, a folder.
+struct Ent {
+    name: OsString,
+    link: bool,
+    placeholder: bool,
+    folder: bool,
+}
+
+/// A folder's entries through its handle, at most `cap` (`cut` when there were more).
+fn list_dir(d: Dir, cap: usize) -> Result<(Vec<Ent>, bool), String> {
+    match d {
+        Dir::Held(h) => guard::list_at(h, cap).map(|l| (l.entries.iter().map(|e| Ent { name: e.name.clone(), link: e.is_link(), placeholder: e.is_placeholder(), folder: e.is_folder() }).collect(), l.cut)).map_err(|e| e.word().to_string()),
+        Dir::Raw(h) => crate::cli_get::list_raw(h, cap).map(|(v, cut)| (v.into_iter().map(|e| Ent { name: e.name, link: e.link, placeholder: e.placeholder, folder: e.folder }).collect(), cut)).map_err(|e| core::os_words(&e)),
+    }
+}
+
+/// A plain file of the folder opened to read as itself (`guard::open_at`'s rule); an online-only
+/// one only with `online` (`cli_get::open_online`: the sync client fetches it when it is read).
+fn open_file(d: Dir, name: &OsStr, placeholder: bool, online: bool) -> Option<std::fs::File> {
+    match (placeholder, d) {
+        (true, _) if !online => None,
+        (true, d) => crate::cli_get::open_online(d.raw(), name.to_str()?),
+        (false, Dir::Held(h)) => guard::open_at(h, name).ok(),
+        (false, Dir::Raw(h)) => crate::cli_get::open_file_raw(h, name.to_str()?),
+    }
+}
+
 /// One local folder's items, by its held handle; subfolders walked again from the root by handle
-/// (no link followed anywhere), to `TREE_DEPTH`.
-fn walk_tree(dir: &Path, held: &guard::Held, rel: &str, depth: usize, protected: &guard::Protected, found: &mut Vec<Found>) -> Result<(), Failure> {
-    let list = guard::list_at(held, PUT_FILES + 1).map_err(|e| Failure::new("io", "A local folder could not be listed.").with_detail(e.word()).with_path(dir))?;
-    if list.cut || found.len() + list.entries.len() > PUT_FILES {
+/// (no link followed anywhere), to `TREE_DEPTH`; on a mapped drive each subfolder opened as itself
+/// relative to its parent's handle (a link of any kind refused).
+fn walk_tree(dir: &Path, held: Dir, rel: &str, depth: usize, online: bool, protected: &guard::Protected, found: &mut Vec<Found>) -> Result<(), Failure> {
+    let (entries, cut) = list_dir(held, PUT_FILES + 1).map_err(|w| Failure::new("io", "A local folder could not be listed.").with_detail(w).with_path(dir))?;
+    if cut || found.len() + entries.len() > PUT_FILES {
         return Err(Failure::refused("The local paths hold more than 100000 files and folders, more than one plan holds, so nothing was planned.", "too_many").with_path(dir));
     }
-    for e in &list.entries {
+    if cli::run_stop() {
+        return Err(plan_stopped());
+    }
+    for e in &entries {
         let name = e.name.to_string_lossy().into_owned();
         let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         let shown = shown_of(&dir.join(&name));
-        let mut item = Found { folder: dir.to_path_buf(), shown, rel: child_rel.clone(), is_dir: e.is_folder(), facts: None, file: None, reason: None };
-        if e.is_link() {
+        let mut item = Found { folder: dir.to_path_buf(), shown, rel: child_rel.clone(), is_dir: e.folder, facts: None, file: None, reason: None };
+        if e.link {
             item.reason = Some("link");
-        } else if e.is_placeholder() {
+        } else if e.placeholder && (e.folder || !online) {
             item.reason = Some("placeholder");
         } else if let Some(r) = remote_name_refused(&name) {
             item.reason = Some(r);
@@ -623,7 +688,7 @@ fn walk_tree(dir: &Path, held: &guard::Held, rel: &str, depth: usize, protected:
             found.push(item);
             continue;
         }
-        if e.is_folder() {
+        if e.folder {
             if depth >= TREE_DEPTH {
                 item.reason = Some("too_deep");
                 found.push(item);
@@ -638,20 +703,39 @@ fn walk_tree(dir: &Path, held: &guard::Held, rel: &str, depth: usize, protected:
                 found.push(item);
                 continue;
             }
-            let walked = checked.and_then(|c| guard::walk(&c, PERSON).ok());
-            match walked.as_ref().and_then(|w| w.folder().filter(|_| w.is_folder()).map(|h| (w, h))) {
-                Some((w, h)) => {
-                    found.push(item);
-                    walk_tree(w.as_path(), h, &child_rel, depth + 1, protected, found)?;
+            match held {
+                Dir::Held(_) => {
+                    let walked = checked.and_then(|c| guard::walk(&c, PERSON).ok());
+                    match walked.as_ref().and_then(|w| w.folder().filter(|_| w.is_folder()).map(|h| (w, h))) {
+                        Some((w, h)) => {
+                            found.push(item);
+                            walk_tree(w.as_path(), Dir::Held(h), &child_rel, depth + 1, online, protected, found)?;
+                        }
+                        None => {
+                            item.reason = Some("link");
+                            found.push(item);
+                        }
+                    }
                 }
-                None => {
-                    item.reason = Some("link");
-                    found.push(item);
-                }
+                // On a mapped drive: the subfolder opened as itself relative to this one's handle.
+                Dir::Raw(h) => match crate::cli_get::open_dir(h, &name, false) {
+                    Ok(sub_h) => {
+                        found.push(item);
+                        walk_tree(&sub, Dir::Raw(sub_h.as_raw_handle() as HANDLE), &child_rel, depth + 1, online, protected, found)?;
+                    }
+                    Err(e) => {
+                        item.reason = Some(match e {
+                            crate::cli_get::DirErr::Link => "link",
+                            crate::cli_get::DirErr::ShortName => "odd_name",
+                            _ => "not_a_file",
+                        });
+                        found.push(item);
+                    }
+                },
             }
             continue;
         }
-        item.file = guard::open_at(held, OsStr::new(&name)).ok();
+        item.file = open_file(held, &e.name, e.placeholder, online);
         item.facts = item.file.as_ref().and_then(local_facts);
         if item.facts.is_none() {
             item.reason = Some("not_a_file");
@@ -664,50 +748,90 @@ fn walk_tree(dir: &Path, held: &guard::Held, rel: &str, depth: usize, protected:
 
 /// The items one input names. The path rule first, then VibeFTP's own folders (by text) and the
 /// protected folders (by identity and text), then the walk.
-fn local_items(given: &OsStr, contents: bool, svc: &Services, protected: &guard::Protected, found: &mut Vec<Found>) -> Result<String, Failure> {
+/// Where one input was reached: by the guard's walk on this PC's own disks; by handle from a mapped
+/// drive's root (`cli_get::reach_mapped`); or, for an online-only FILE with `--download-online`,
+/// its folder walked and the file opened by name relative to it.
+enum Reached {
+    Walk(guard::Walked),
+    Mapped(crate::cli_get::Mapped, PathBuf),
+    OnlineFile(guard::Walked, PathBuf),
+}
+
+/// The items one input names. The path rule first, then VibeFTP's own folders (by text) and the
+/// protected folders (by identity and text), then the walk (or, on a drive letter mapped to a
+/// server, the reach by handle; a share written as \\server\share stays the walk's refusal).
+fn local_items(given: &OsStr, contents: bool, online: bool, svc: &Services, protected: &guard::Protected, found: &mut Vec<Found>) -> Result<String, Failure> {
     let path = Path::new(given);
     let c = guard::check_path(path, &svc.cwd, &guard::NoPlaces).map_err(|r| core::path_refusal(&cli::APP, "local path", path, r))?;
     let own_refused = || Failure::refused("The local path is inside VibeFTP's own folders or a protected folder, so nothing was planned.", "own_folder").with_path(path);
     if guard::inside(&c, protected.own()).unwrap_or(true) {
         return Err(own_refused());
     }
-    let w = guard::walk(&c, PERSON).map_err(|r| Failure::refused("The local path could not be walked to as itself (a link, a network drive, an odd name), so nothing was planned.", r.word()).with_path(path))?;
-    let held = w.folder().ok_or_else(|| Failure::refused("The local path could not be walked to as itself, so nothing was planned.", "not_a_folder").with_path(path))?;
-    let holder = if w.is_folder() { Some(c.clone()) } else { w.as_path().parent().and_then(|p| guard::check_path(p, Path::new(""), &guard::NoPlaces).ok()) };
+    let refused = |r: guard::WalkRefusal| Failure::refused("The local path could not be walked to as itself (a link, a share written as \\\\server\\share, an odd name, an online-only file without --download-online), so nothing was planned.", r.word()).with_path(path);
+    let reached = match (svc.net)(&c) {
+        Some((root, parts)) => Reached::Mapped(crate::cli_get::reach_mapped(&*svc.net_open, &root, &parts).map_err(refused)?, c.as_path().to_path_buf()),
+        None => match guard::walk(&c, PERSON) {
+            Ok(w) => Reached::Walk(w),
+            // An online-only file (the walk refuses a placeholder file): its folder walked, the
+            // file opened relative to it, as the window reads one.
+            Err(guard::WalkRefusal::Placeholder) if online => {
+                let Some(parent) = c.parent().filter(|_| c.as_path().file_name().is_some()) else { return Err(refused(guard::WalkRefusal::Placeholder)) };
+                let w = guard::walk(&parent, PERSON).map_err(refused)?;
+                if !w.is_folder() {
+                    return Err(refused(guard::WalkRefusal::NotAFolder));
+                }
+                Reached::OnlineFile(w, c.as_path().to_path_buf())
+            }
+            Err(r) => return Err(refused(r)),
+        },
+    };
+    let (dir, is_folder, full): (Dir, bool, PathBuf) = match &reached {
+        Reached::Walk(w) => (Dir::Held(w.folder().ok_or_else(|| refused(guard::WalkRefusal::NotAFolder))?), w.is_folder(), w.as_path().to_path_buf()),
+        Reached::Mapped(m, p) => (Dir::Raw(m.folder.as_raw_handle() as HANDLE), m.is_folder, p.clone()),
+        Reached::OnlineFile(w, p) => (Dir::Held(w.folder().ok_or_else(|| refused(guard::WalkRefusal::NotAFolder))?), false, p.clone()),
+    };
+    let holder = if is_folder { Some(c.clone()) } else { full.parent().and_then(|p| guard::check_path(p, Path::new(""), &guard::NoPlaces).ok()) };
     match holder {
         Some(h) if protected.refuses(&h).is_none() && !guard::inside(&h, protected.own()).unwrap_or(true) => {}
         _ => return Err(own_refused()),
     }
-    let name = w.names().last().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if w.is_folder() {
+    let name = match &reached {
+        Reached::Walk(w) => w.names().last().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        Reached::Mapped(..) | Reached::OnlineFile(..) => full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    };
+    if is_folder {
         let rel = if contents {
             String::new()
         } else {
-            let parent = w.as_path().parent().map(Path::to_path_buf).unwrap_or_default();
+            let parent = full.parent().map(Path::to_path_buf).unwrap_or_default();
             let reason = remote_name_refused(&name);
-            found.push(Found { folder: parent, shown: shown_of(w.as_path()), rel: name.clone(), is_dir: true, facts: None, file: None, reason });
+            found.push(Found { folder: parent, shown: shown_of(&full), rel: name.clone(), is_dir: true, facts: None, file: None, reason });
             if reason.is_some() {
-                return Ok(w.as_path().to_string_lossy().into_owned());
+                return Ok(full.to_string_lossy().into_owned());
             }
             name
         };
-        walk_tree(w.as_path(), held, &rel, 0, protected, found)?;
+        walk_tree(&full, dir, &rel, 0, online, protected, found)?;
     } else {
-        let folder = w.as_path().parent().map(Path::to_path_buf).unwrap_or_default();
-        let file = guard::open_at(held, OsStr::new(&name)).ok();
+        let folder = full.parent().map(Path::to_path_buf).unwrap_or_default();
+        let placeholder = matches!(reached, Reached::OnlineFile(..));
+        let file = open_file(dir, OsStr::new(&name), placeholder, online);
         let facts = file.as_ref().and_then(local_facts);
-        let reason = remote_name_refused(&name).or(if facts.is_none() { Some("not_a_file") } else { None });
-        found.push(Found { folder, shown: shown_of(w.as_path()), rel: name, is_dir: false, file: if reason.is_none() { file } else { None }, facts, reason });
+        // The name from the caller's text must be the one the volume stores (not another file's
+        // short name, which would also go up under that short name).
+        let aliased = file.as_ref().is_some_and(|f| !crate::cli_get::stored_matches(f.as_raw_handle() as HANDLE, &name));
+        let reason = remote_name_refused(&name).or(if aliased { Some("short_name") } else if facts.is_none() { Some("not_a_file") } else { None });
+        found.push(Found { folder, shown: shown_of(&full), rel: name, is_dir: false, file: if reason.is_none() { file } else { None }, facts, reason });
     }
-    Ok(w.as_path().to_string_lossy().into_owned())
+    Ok(full.to_string_lossy().into_owned())
 }
 
 /// Every local rule of put, from its inputs; plan and apply both call this, and only this.
-fn derive_local(inputs: &[OsString], contents: bool, svc: &Services, protected: &guard::Protected) -> Result<(Vec<String>, Vec<Found>), Failure> {
+fn derive_local(inputs: &[OsString], contents: bool, online: bool, svc: &Services, protected: &guard::Protected) -> Result<(Vec<String>, Vec<Found>), Failure> {
     let mut found = Vec::new();
     let mut absolute = Vec::new();
     for p in inputs {
-        absolute.push(local_items(p, contents, svc, protected, &mut found)?);
+        absolute.push(local_items(p, contents, online, svc, protected, &mut found)?);
     }
     let mut names = HashSet::new();
     for f in found.iter_mut() {
@@ -728,6 +852,9 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
     let mut blocked: HashSet<String> = HashSet::new();
     let mut rows = Vec::new();
     for f in found {
+        if cli::run_stop() {
+            return Err(plan_stopped());
+        }
         let (parent, name) = match f.rel.rsplit_once('/') {
             Some((p, n)) => (p.to_string(), n.to_string()),
             None => (String::new(), f.rel.clone()),
@@ -765,6 +892,15 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
             (None, false) => "put",
             (Some(e), false) if e.is_dir || e.is_link => "in_way",
             (Some(_), false) if if_exists == "overwrite" => "replace",
+            // newer: only when the server gave a time and the local file's last write is later.
+            (Some(e), false) if if_exists == "newer" => {
+                let local_ms = row.mtime.saturating_sub(116_444_736_000_000_000) / 10_000;
+                if e.modified != 0 && local_ms > e.modified { "replace" } else { "not_newer" }
+            }
+            // resume, the window's Resume: a shorter server file goes on from its length (an
+            // empty one is replaced whole, one as long or longer is left).
+            (Some(e), false) if if_exists == "resume" && e.size == 0 => "replace",
+            (Some(e), false) if if_exists == "resume" && e.size < row.size => "resume",
             (Some(_), false) => "skip",
         }
         .to_string();
@@ -779,6 +915,9 @@ fn derive_remote(engine: &dyn Engine, p: &PlanFile, deadline: Instant) -> Result
     let mut rows = Vec::new();
     let paths: Vec<&String> = if p.kind == "rename" { p.inputs.iter().take(1).collect() } else { p.inputs.iter().collect() };
     for t in paths {
+        if cli::run_stop() {
+            return Err(plan_stopped());
+        }
         let mut row = PlanRow { name: t.clone(), ..PlanRow::default() };
         let here = look(engine, t, deadline)?;
         row.seen = here.as_ref().ok().and_then(|e| e.as_ref()).map(Seen::of);
@@ -820,26 +959,27 @@ pub(crate) fn plan(a: PlanArgs, call: &Call, svc: &Services) -> Outcome<J> {
 
 fn plan_inner(a: PlanArgs, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
     let deadline = Instant::now() + a.max;
+    cli::run_note("planning", 0, 0, 0, 0);
     // The site first: nothing is read or sent for a site the writer may not change.
     let saved = cli::load(svc)?;
     let site = cli::pick(&saved.sites, &a.site, "plan")?.clone();
     check_writer_site(&site)?;
     cli::open_site(svc, &saved, &a.site, "plan", false)?;
     let now = (svc.now_ms)();
-    let mut plan = PlanFile { format: PLAN_FORMAT, app: "vibeftp-cli".into(), id: new_id('p', now), made: now, site: site.id.clone(), server: server_hash(&site), kind: a.kind.clone(), folder: String::new(), if_exists: a.if_exists.clone(), contents: a.contents, replace: a.replace, no_keep: a.no_keep, mode: a.mode, max_bytes: a.max_bytes, inputs: Vec::new(), rows: Vec::new(), digest: String::new() };
+    let mut plan = PlanFile { format: PLAN_FORMAT, app: "vibeftp-cli".into(), id: new_id('p', now), made: now, site: site.id.clone(), server: server_hash(&site), kind: a.kind.clone(), folder: String::new(), if_exists: a.if_exists.clone(), contents: a.contents, replace: a.replace, no_keep: a.no_keep, mode: a.mode, max_bytes: a.max_bytes, inputs: Vec::new(), rows: Vec::new(), digest: String::new(), download_online: a.kind == "put" && a.download_online };
     let mut out = Vec::new();
     let mut bytes = 0u64;
     if a.kind == "put" {
         if check_to(&a.to).is_err() {
             return Err(Failure::refused("--to must name a folder from the server's root, so nothing was planned.", "no_folder"));
         }
-        let (inputs, found) = derive_local(&a.paths, a.contents, svc, &call.world.protected)?;
+        let (inputs, found) = derive_local(&a.paths, a.contents, a.download_online, svc, &call.world.protected)?;
         let open = connect_writer(svc, &site, "plan", deadline)?;
         let rows = derive_put_remote(open.engine.as_ref(), &a.to, &found, &a.if_exists, deadline);
         open.engine.disconnect();
         let rows = rows?;
         for (f, r) in found.iter().zip(&rows) {
-            if matches!(r.action.as_str(), "put" | "replace") {
+            if matches!(r.action.as_str(), "put" | "replace" | "resume") {
                 bytes = bytes.saturating_add(r.size);
             }
             out.push(obj! { "local" => f.shown.as_str(), "remote" => join_remote(&a.to, &r.name), "size" => r.size, "action" => r.action.as_str() });
@@ -878,7 +1018,7 @@ fn plan_inner(a: PlanArgs, call: &Call, svc: &Services) -> Result<Outcome<J>, Fa
 
 /// Whether a row's action changes the server.
 fn is_change(action: &str) -> bool {
-    matches!(action, "put" | "replace" | "mkdir" | "delete" | "rename" | "chmod")
+    matches!(action, "put" | "replace" | "resume" | "mkdir" | "delete" | "rename" | "chmod")
 }
 
 // ---------- apply ----------
@@ -947,7 +1087,9 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     let mut found = Vec::new();
     if plan.kind == "put" {
         let inputs: Vec<OsString> = plan.inputs.iter().map(OsString::from).collect();
-        found = derive_local(&inputs, plan.contents, svc, &call.world.protected).map_err(|f| Failure::refused("The plan's local paths no longer pass plan's rules, so nothing was done.", "damaged").with_detail(f.state.unwrap_or(f.code)))?.1;
+        found = derive_local(&inputs, plan.contents, plan.download_online, svc, &call.world.protected)
+            .map_err(|f| if f.state == Some("stopped") { Failure::new("partial", "apply was asked to stop (stop) before it changed anything; the plan can still be applied.").with_state("stopped") } else { Failure::refused("The plan's local paths no longer pass plan's rules, so nothing was done.", "damaged").with_detail(f.state.unwrap_or(f.code)) })?
+            .1;
     }
     let _writer = writer_lock(svc, &site)?;
     let batch_id = new_id('b', (svc.now_ms)());
@@ -963,6 +1105,15 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     let derived = if plan.kind == "put" { derive_put_remote(engine, &plan.folder, &found, &plan.if_exists, deadline) } else { derive_remote(engine, &plan, deadline) };
     let derived = match derived {
         Ok(d) => d,
+        // Cut off while looking at the server again (stop, --max, a dropped link): nothing was
+        // changed, but the plan's applied mark is written, so the plan is used up.
+        Err(f) if matches!(f.state, Some("stopped" | "deadline")) || f.code == "io" => {
+            engine.disconnect();
+            let mut g = Failure::new("partial", "apply stopped while it looked at the server again (stop, --max or a dropped link), before it changed anything; this plan is used up, so plan again.");
+            g.state = f.state;
+            g.detail = f.detail;
+            return Err(g);
+        }
         Err(f) => {
             engine.disconnect();
             return Err(f);
@@ -992,7 +1143,7 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
         };
         if now != row {
             let why = match (row.action.as_str(), now.action.as_str()) {
-                ("mkdir", "dir" | "exists") | ("put", "skip" | "replace") => "exists",
+                ("mkdir", "dir" | "exists") | ("put", "skip" | "replace" | "resume" | "not_newer") => "exists",
                 _ => "changed",
             };
             rows_out.push(not("not_done", why));
@@ -1002,7 +1153,7 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
             Some(f) if !f.is_dir => (f.file.take(), f.facts.clone()),
             _ => (None, None),
         };
-        if matches!(row.action.as_str(), "put" | "replace") {
+        if matches!(row.action.as_str(), "put" | "replace" | "resume") {
             if file.is_none() || facts.is_none() {
                 rows_out.push(not("not_done", "changed"));
                 continue;
@@ -1031,18 +1182,15 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
         return Err(Failure::new("io", "The batch record could not be written, so nothing was changed.").with_state("record"));
     }
     dev_pause("after_record");
-    let last_check = std::cell::Cell::new(Instant::now());
-    let keep = || {
-        if last_check.get().elapsed() < RECHECK {
-            return true;
-        }
-        last_check.set(Instant::now());
-        cli::load(svc).ok().is_some_and(|s| s.sites.iter().any(|x| x.id == site.id && x.agents() == "change"))
-    };
+    // A background run's stop ends it between steps, and sets the engine's cancel flag mid-file.
+    let check = Check::new();
+    let keep = || still_open(svc, &site.id, &check);
     let sent = Arc::new(AtomicU64::new(0));
     let job = Job { engine, batches: &batches, sent: &sent, max_bytes: plan.max_bytes, deadline, keep: &keep, svc, link, no_keep: plan.no_keep };
     let mut stop: Option<Failure> = None;
-    for (k, file, facts) in work {
+    let total = work.len() as u64;
+    for (n, (k, file, facts)) in work.into_iter().enumerate() {
+        cli::run_note("uploading", n as u64, total, sent.load(Ordering::Relaxed), sum);
         if stop.is_some() || batch.items[k].state == "failed" {
             if batch.items[k].state == "pending" {
                 batch.items[k].state = "not_done".into();
@@ -1057,13 +1205,17 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
             continue;
         }
         if !keep() {
-            stop = Some(Failure::refused("The site was no longer open for changes, so apply stopped.", "needs_window").with_detail("agents_off"));
+            stop = Some(if cli::run_stop() { stopped() } else { Failure::refused("The site was no longer open for changes, so apply stopped.", "needs_window").with_detail("agents_off") });
+            if batch.items[k].state == "pending" {
+                batch.items[k].state = "not_done".into();
+                batch.items[k].reason = Some("stopped".into());
+            }
             continue;
         }
         let r = match batch.items[k].action.as_str() {
             "put" if job.link => put_linked(&mut batch, k, file.expect("checked"), facts.as_ref().expect("checked"), &job),
             "put" => put_window(&mut batch, k, file.expect("checked"), facts.as_ref().expect("checked"), &job),
-            "replace" => put_replace(&mut batch, k, file.expect("checked"), facts.as_ref().expect("checked"), &job),
+            "replace" | "resume" => put_replace(&mut batch, k, file.expect("checked"), facts.as_ref().expect("checked"), &job),
             _ => remote_step(&mut batch, k, &job),
         };
         if let Err(f) = r {
@@ -1072,7 +1224,7 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     }
     let unsettled = batch.items.iter().filter(|i| OPEN_STATES.contains(&i.state.as_str())).count();
     batch.state = if unsettled > 0 { "open" } else { "done" }.into();
-    let recorded = write_batch(&batches, &batch);
+    let recorded = write_batch_said(&batches, &batch);
     engine.disconnect();
     let _ = batches.prune(&|n| n.to_string_lossy().starts_with('b'), BATCH_KEEP);
     for i in &batch.items {
@@ -1092,8 +1244,8 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     core::put_list(&mut r, call.parsed(), "rows", rows_out);
     r.set("counts", obj! { "done" => done, "not_done" => not });
     r.set("sent", sent.load(Ordering::Relaxed));
-    let error = if !recorded {
-        Some(Failure::new("io", "The batch's last state could not be written; recover it.").with_state("record"))
+    let error = if let Err(word) = recorded {
+        Some(Failure::new("io", "The batch's last state could not be written; recover it.").with_state("record").with_detail(word))
     } else if let Some(f) = stop {
         Some(f)
     } else if unsettled > 0 {
@@ -1129,6 +1281,53 @@ fn set(b: &mut Batch, k: usize, state: &str, reason: Option<&str>) {
     b.items[k].reason = reason.map(str::to_string);
 }
 
+/// The writer's live check, as apply, undo and recover share it: a background run's stop at once,
+/// and the site's Agents switch read again every `RECHECK` (still Change).
+/// Once it has said stop it keeps saying so (`Check::closed`).
+fn still_open(svc: &Services, site_id: &str, c: &Check) -> bool {
+    if cli::run_stop() || c.closed.get() {
+        return false;
+    }
+    if c.last.get().elapsed() < RECHECK {
+        return true;
+    }
+    c.last.set(Instant::now());
+    let open = cli::load(svc).ok().is_some_and(|s| s.sites.iter().any(|x| x.id == site_id && x.agents() == "change"));
+    c.closed.set(!open);
+    open
+}
+
+/// `still_open`'s memory: when it last read the switch, and whether it found it closed.
+struct Check {
+    last: std::cell::Cell<Instant>,
+    closed: std::cell::Cell<bool>,
+}
+
+impl Check {
+    fn new() -> Check {
+        Check { last: std::cell::Cell::new(Instant::now()), closed: std::cell::Cell::new(false) }
+    }
+}
+
+/// Why a writer's live check said stop: `stop <id>`, or the site closed to changes.
+fn halted(what: &str) -> Failure {
+    if cli::run_stop() {
+        Failure::new("partial", format!("{what} was asked to stop (stop), so it stopped between two steps; what is done is recorded (recover settles anything left open).")).with_state("stopped")
+    } else {
+        Failure::refused(format!("The site was no longer open for changes, so {what} stopped between two steps."), "needs_window").with_detail("agents_off")
+    }
+}
+
+/// `stop <id>` asked a background plan to end: nothing was planned.
+fn plan_stopped() -> Failure {
+    Failure::new("partial", "plan was asked to stop (stop), so nothing was planned.").with_state("stopped")
+}
+
+/// `stop <id>` asked a background apply to end: what is done is kept and recorded.
+fn stopped() -> Failure {
+    Failure::new("partial", "apply was asked to stop (stop), so it stopped before the next change; what is done is kept (plan again for the rest).").with_state("stopped")
+}
+
 fn record_stop() -> Failure {
     Failure::new("io", "The batch record could not be written, so apply stopped before the next change.").with_state("record")
 }
@@ -1152,6 +1351,7 @@ fn landed(b: &mut Batch, k: usize, reason: Option<&str>, job: &Job) -> Result<()
 fn failed(e: &Fail, still: bool) -> (&'static str, Option<Failure>) {
     match e {
         Fail::Deadline => ("deadline", Some(Failure::new("partial", "apply did not finish within --max; what is done is kept.").with_state("deadline"))),
+        Fail::Stopped if cli::run_stop() => ("stopped", Some(stopped())),
         Fail::Stopped => ("site_closed", Some(Failure::refused("The site was no longer open for changes, so apply stopped.", "needs_window").with_detail("agents_off"))),
         Fail::App(AppError::NameTaken { .. }) => ("exists", None),
         Fail::App(_) if !still => ("changed", None),
@@ -1247,12 +1447,35 @@ fn put_replace(b: &mut Batch, k: usize, file: std::fs::File, planned: &(String, 
             return halt.map_or(Ok(()), Err);
         }
     }
+    // The kept copy needs room on the drive of VibeFTP's data folder (with 512 MB to spare).
+    if let Ok(f) = own(job.svc, "kept")
+        && let Some(free) = (job.svc.free)(f.path())
+        && free < seen.size.saturating_add(512 << 20)
+    {
+        set(b, k, "not_done", Some("disk_space"));
+        return if write_batch(job.batches, b) { Ok(()) } else { Err(record_stop()) };
+    }
     // The kept copy: the old file downloaded, bound to its size and time.
     let kept = kept_name(&b.id, k);
     let Some(old_hash) = keep_copy(job, &path, &seen, &kept) else {
         set(b, k, "not_done", Some("kept_copy"));
         return if write_batch(job.batches, b) { Ok(()) } else { Err(record_stop()) };
     };
+    // resume: the server file must be the start of the local one (its kept copy against the local
+    // file's first bytes, nothing sent): else appending would make a file that is neither.
+    if b.items[k].action == "resume" {
+        let mut local = match file.try_clone() {
+            Ok(f) => f,
+            Err(_) => {
+                set(b, k, "not_done", Some("local_error"));
+                return if write_batch(job.batches, b) { Ok(()) } else { Err(record_stop()) };
+            }
+        };
+        if hash_file(&mut local, seen.size).as_deref() != Some(old_hash.as_str()) {
+            set(b, k, "not_done", Some("not_prefix"));
+            return if write_batch(job.batches, b) { Ok(()) } else { Err(record_stop()) };
+        }
+    }
     b.items[k].kept = kept;
     b.items[k].old_hash = old_hash;
     b.items[k].old_size = seen.size;
@@ -1264,7 +1487,17 @@ fn put_replace(b: &mut Batch, k: usize, file: std::fs::File, planned: &(String, 
         set(b, k, "not_done", Some("local_error"));
         return if write_batch(job.batches, b) { Ok(()) } else { Err(record_stop()) };
     };
-    let r = job.engine.upload(&path, clone, false, cancel, report, job.deadline, job.keep);
+    // resume (the window's Resume): the server file goes on from the length the plan saw, only
+    // while it is still that long; else the window's overwrite.
+    let r = if b.items[k].action == "resume" {
+        // The engine reports the position in the file (from the offset on): the bytes sent are
+        // what lies past it.
+        let offset = seen.size;
+        let sent_only: cli::Report = Arc::new(move |at: u64| report(at.saturating_sub(offset)));
+        job.engine.resume(&path, clone, offset, cancel, sent_only, job.deadline, job.keep)
+    } else {
+        job.engine.upload(&path, clone, false, cancel, report, job.deadline, job.keep)
+    };
     b.items[k].sent = mine.load(Ordering::Relaxed);
     let still = local_facts(&file).as_ref() == Some(planned);
     let now = job.engine.stat(&path, job.deadline);
@@ -1322,7 +1555,7 @@ fn restore_kept_to(job: &Job, b: &Batch, k: usize, target: &str, fresh: bool) ->
         return Err(());
     }
     let (report, _mine, cancel, _over) = reporter(job);
-    job.engine.upload(target, file, fresh, cancel, report, job.deadline, &|| true).map_err(|_| ())?;
+    job.engine.upload(target, file, fresh, cancel, report, job.deadline, job.keep).map_err(|_| ())?;
     match job.engine.stat(target, job.deadline) {
         Ok(Some(e)) if e.size == i.old_size => Ok(()),
         _ => Err(()),
@@ -1577,6 +1810,7 @@ fn abandon_inner(id: &str, call: &Call, svc: &Services) -> Result<Outcome<J>, Fa
 
 fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
     let deadline = Instant::now() + max;
+    cli::run_note("recovering", 0, 0, 0, 0);
     let batches = own(svc, "batches")?;
     let mut b = read_batch(&batches, id)?;
     bound_plan(svc, &b)?;
@@ -1593,12 +1827,21 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
     let open = connect_writer(svc, &site, "recover", deadline)?;
     let engine = open.engine.as_ref();
     let sent = Arc::new(AtomicU64::new(0));
-    let job = Job { engine, batches: &batches, sent: &sent, max_bytes: u64::MAX, deadline, keep: &|| true, svc, link: false, no_keep: false };
+    let check = Check::new();
+    let keep = || still_open(svc, &site.id, &check);
+    let job = Job { engine, batches: &batches, sent: &sent, max_bytes: u64::MAX, deadline, keep: &keep, svc, link: false, no_keep: false };
     let mut rows = Vec::new();
+    let mut stop: Option<Failure> = None;
     for k in 0..b.items.len() {
         let i = b.items[k].clone();
         if !sweep(&i) && !OPEN_STATES.contains(&i.state.as_str()) && i.state != "pending" {
             continue;
+        }
+        // Between rows: stop and the Agents switch. What is not settled yet stays as it was (the
+        // batch stays open), for the next recover.
+        if !keep() {
+            stop = Some(halted("recover"));
+            break;
         }
         let dir = split_remote(&i.path).0;
         let temp_path = join_remote(&dir, &i.temp);
@@ -1635,9 +1878,15 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                 ("replacing", _) => match &fin {
                     // Killed before the overwrite began: the old file is as it was.
                     Some(f) if !f.is_dir && f.size == i.old_size && f.modified == i.old_mtime => ("not_done", Some("unchanged")),
-                    _ => {
-                        if restore_kept(&job, &b, k).is_ok() { ("not_done", Some("restored")) } else { ("left_alone", Some("kept_copy")) }
-                    }
+                    _ => match restore_kept(&job, &b, k) {
+                        Ok(()) => ("not_done", Some("restored")),
+                        // Stopped inside the kept copy's upload: the row stays as it was.
+                        Err(()) if !keep() => {
+                            stop = Some(halted("recover"));
+                            break;
+                        }
+                        Err(()) => ("left_alone", Some("kept_copy")),
+                    },
                 },
                 ("linking", _) => {
                     let verdict = fin.as_ref().map(|f| {
@@ -1715,21 +1964,40 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     }
                     _ => ("not_done", Some("interrupted")),
                 },
-                ("undoing", _) => undo_settled(&i, fin.as_ref(), st(&i.to).as_ref()),
+                // An undo stopped inside a kept copy's upload (or killed there): the kept copy put
+                // back again, whole.
+                ("undoing", _) => match undo_settled(&i, fin.as_ref(), st(&i.to).as_ref()) {
+                    ("done", _) if matches!(i.action.as_str(), "replace" | "resume") && !i.kept.is_empty() && fin.as_ref().is_some_and(|f| !(f.size == i.final_size && f.modified == i.final_mtime)) => match restore_kept(&job, &b, k) {
+                        Ok(()) => ("undone", Some("restored")),
+                        Err(()) if !keep() => {
+                            stop = Some(halted("recover"));
+                            break;
+                        }
+                        Err(()) => ("left_alone", Some("kept_copy")),
+                    },
+                    settled => settled,
+                },
                 _ => ("left_alone", Some("unknown_state")),
             }
         };
         set(&mut b, k, outcome.0, outcome.1);
         rows.push(obj! { "remote" => i.path.as_str(), "state" => outcome.0, "reason" => outcome.1, "planned_items" => counts.map(|c| c.0), "remaining_items" => counts.map(|c| c.1) });
     }
-    b.state = if b.items.iter().all(|i| i.state == "undone") { "undone".into() } else { "done".into() };
+    // Stopped part-way: what is not settled stays open, for the next recover.
+    b.state = if b.items.iter().any(|i| OPEN_STATES.contains(&i.state.as_str()) || i.state == "pending") {
+        "open".into()
+    } else if b.items.iter().all(|i| i.state == "undone") {
+        "undone".into()
+    } else {
+        "done".into()
+    };
     let recorded = write_batch(&batches, &b);
     engine.disconnect();
     let left = rows.iter().filter(|r| r.get("state").and_then(J::as_str) == Some("left_alone")).count();
-    let summary = format!("Settled {} row{} of the batch by the server's listing; {left} left alone (not proved to be this batch's).", rows.len(), if rows.len() == 1 { "" } else { "s" });
+    let summary = format!("{}Settled {} row{} of the batch by the server's listing; {left} left alone (not proved to be this batch's).", if stop.is_some() { "recover stopped: " } else { "" }, rows.len(), if rows.len() == 1 { "" } else { "s" });
     let mut r = J::result(summary, vec![("batch", J::from(b.id.as_str()))]);
     core::put_list(&mut r, call.parsed(), "rows", rows);
-    let error = if !recorded { Some(Failure::new("io", "The settled batch could not be written.").with_state("record")) } else { None };
+    let error = if !recorded { Some(Failure::new("io", "The settled batch could not be written.").with_state("record")) } else { stop };
     Ok(Outcome { result: Some(r), error })
 }
 
@@ -1737,7 +2005,7 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
 fn undo_settled(i: &BatchItem, fin: Option<&Entry>, to: Option<&Entry>) -> (&'static str, Option<&'static str>) {
     let landed = match i.action.as_str() {
         "put" | "mkdir" => fin.is_none(),
-        "replace" => fin.is_some_and(|f| f.size == i.old_size && !(f.size == i.final_size && f.modified == i.final_mtime)),
+        "replace" | "resume" => fin.is_some_and(|f| f.size == i.old_size && !(f.size == i.final_size && f.modified == i.final_mtime)),
         "rename" => fin.is_some() && to.is_none(),
         "chmod" => fin.is_some_and(|f| f.mode.map(|m| m & 0o7777) == i.mode_old.map(|m| m & 0o7777)),
         _ => false,
@@ -1796,7 +2064,10 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
     let open = connect_writer(svc, &site, "undo", deadline)?;
     let engine = open.engine.as_ref();
     let sent = Arc::new(AtomicU64::new(0));
-    let job = Job { engine, batches: &batches, sent: &sent, max_bytes: u64::MAX, deadline, keep: &|| true, svc, link: false, no_keep: false };
+    // apply's live check: stop and the Agents switch, between rows and inside a kept copy's upload.
+    let check = Check::new();
+    let keep = || still_open(svc, &site.id, &check);
+    let job = Job { engine, batches: &batches, sent: &sent, max_bytes: u64::MAX, deadline, keep: &keep, svc, link: false, no_keep: false };
     let mut rows = Vec::new();
     let mut undone = 0usize;
     let mut stop = None;
@@ -1810,6 +2081,14 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
         if Instant::now() >= deadline {
             stop = Some(Failure::new("partial", "undo did not finish within --max.").with_state("deadline"));
             row("not_done", Some("deadline"));
+            continue;
+        }
+        cli::run_note("undoing", (b.items.len() - k) as u64, b.items.len() as u64, 0, 0);
+        if stop.is_some() || !keep() {
+            if stop.is_none() {
+                stop = Some(halted("undo"));
+            }
+            row("not_done", Some("stopped"));
             continue;
         }
         if i.action == "delete" {
@@ -1834,7 +2113,7 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
         };
         // Is it still exactly what this apply left?
         let as_left: Result<(), &str> = match i.action.as_str() {
-            "put" | "replace" => match &now {
+            "put" | "replace" | "resume" => match &now {
                 Some(e) if !e.is_dir && !e.is_link && e.size == i.final_size && e.modified == i.final_mtime && e.size == p.size => {
                     if e.size > max_bytes {
                         Err("needs_window")
@@ -1872,7 +2151,7 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
             row("not_done", Some(w));
             continue;
         }
-        if i.action == "replace" && (i.kept.is_empty() || p.kept_hash != i.old_hash) {
+        if matches!(i.action.as_str(), "replace" | "resume") && (i.kept.is_empty() || p.kept_hash != i.old_hash) {
             row("not_done", Some("damaged"));
             continue;
         }
@@ -1892,7 +2171,7 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                 Some(e) => engine.remove(&i.path, e, deadline).map_err(|_| ()),
                 None => Err(()),
             },
-            "replace" => restore_kept(&job, &b, k),
+            "replace" | "resume" => restore_kept(&job, &b, k),
             "mkdir" => match &now {
                 Some(e) => engine.delete(&i.path, true, e, deadline).map_err(|_| ()),
                 None => Err(()),
@@ -1916,6 +2195,12 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                     Some(false) => Some("replaced_not_restored"),
                     _ => None,
                 });
+            }
+            // Stopped inside a kept copy's upload: the server file may be partly the old one. The
+            // row stays `undoing` and the batch open, so recover puts the kept copy back.
+            Err(()) if matches!(i.action.as_str(), "replace" | "resume") && !keep() => {
+                row("not_done", Some("stopped"));
+                stop = Some(halted("undo"));
             }
             Err(()) => {
                 b.items[k].state = "done".into();

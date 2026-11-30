@@ -52,24 +52,40 @@ and an unknown or changed one is refused (`needs_window`), never accepted.
 | `test <site> [--log]` | Logs in and out: does the saved login still work, is the server the one you trusted |
 | `ls <site> [<folder>]` | One folder, as the server pane lists it |
 | `tree <site> <folder> [--since 24h] [--depth 16]` | Everything below a folder, never into a link, with what changed since a time |
-| `get <site> <path>... --to <folder> [--resume] [--max-bytes 10G]` | Downloads into a folder on this PC, never replacing a file that is there |
-| `plan put <site> <files or folders>... --to <remote folder> [--contents] [--if-exists skip\|overwrite]` | Plans an upload, folders made as needed; changes nothing |
+| `get <site> <path>... --to <folder> [--if-exists skip\|overwrite\|newer\|resume] [--resume] [--max-items 100000] [--max-bytes 10G]` | Downloads into a folder on this PC or a mapped drive; a file already there is left, replaced or continued as you ask, like the window's question |
+| `plan put <site> <files or folders>... --to <remote folder> [--contents] [--if-exists skip\|overwrite\|newer\|resume] [--download-online]` | Plans an upload, folders made as needed; changes nothing |
 | `plan delete\|mkdir\|rename\|chmod <site> ...` | Plans a delete (folders with everything in them), new folders, a rename or move, permissions |
 | `apply <plan id>`, `undo <batch>`, `recover <batch> [--abandon]`, `history` | Carries a plan out once, takes a batch back, settles or gives up an interrupted one, lists the batches |
 | `site add\|edit\|remove ... [--password-stdin]` | The site manager's add, edit and remove; a password only from standard input |
+| `start get\|apply\|plan\|tree\|undo\|recover ...`, `status <id>`, `stop <id>`, `runs` | Runs a long command in the background (up to 24 hours) and follows it |
 
-`get` writes only into an existing folder on this PC's own disks, through the folder's handle,
-one name at a time and never through a link; each file comes down into a temporary file and takes
-its name only when it is whole, and a file already there is left as it is. A server's file name
-that Windows would read as something else (a device, a stream, `desktop.ini`, a shortcut) is
-skipped, never renamed. `--resume` goes on only with a part file its own record lists, proved to
-be that file and the same server file. A login the server turns down rests that site for 30
-minutes (or until you save it again), so a script in a loop cannot lock your address out. An FTP
-site in active mode is refused unless `--passive`.
+`get` writes into an existing folder on this PC's own disks or on a drive letter you mapped to a
+server (a share written as `\\server\share` is refused: give its drive letter), through the
+folder's handle, one name at a time and never through a link; each file comes down into a
+temporary file and takes its name only when it is whole. A file already there is left as it is
+unless `--if-exists` says otherwise: `overwrite` replaces it, `newer` only when the server's copy
+is newer, `resume` goes on from the end of a shorter file, as the window's Resume. A folder or a
+link at the name is never replaced. A server's file name that Windows would read as something
+else (a device, a stream, `desktop.ini`, a shortcut) is skipped, never renamed. `--resume` goes on
+only with a part file its own record lists, proved to be that file and the same server file; on a
+USB stick formatted FAT or exFAT (no file identities) `get` works without it. A login the server
+turns down (a wrong password, FTP's 530) rests that site for 30 minutes (or until you save it
+again), so a script in a loop cannot lock your address out; a busy server that only hangs up is
+tried again at once, until that has happened 5 times in 10 minutes: then the site rests too. An FTP site in active mode is refused unless `--passive` or `--active`.
+
+`start <command> ...` runs `get`, `apply`, `plan`, `tree`, `undo` or `recover` in a background copy of
+`VibeFTP-cli.exe` and answers at once with a run id: `status <id>` says how far it is (files,
+bytes, and at the end the command's own numbers and ids), `stop <id>` ends it between two steps
+(the file in flight is kept as `get`'s part, or settled by `apply`'s record), `runs` lists them.
+At most 4 run at once; closing the site's Agents switch ends a run too.
 
 On a site you set to **Change** it does what the window does, FTP, FTPS and SFTP alike: upload
-files and whole folders (an existing file skipped or overwritten), delete, make folders, rename and
-move, set permissions. Each change is planned first (`plan ...` changes nothing), carried out once
+files and whole folders, delete, make folders, rename and
+move, set permissions; an existing file is skipped, overwritten, resumed (only when the server's
+copy is the start of yours) or, the command line's own, overwritten when yours is newer; it uploads
+from this PC's disks or a mapped drive, and with
+`--download-online` it reads online-only cloud files as the window does (Windows' sync client
+downloads them). Each change is planned first (`plan ...` changes nothing), carried out once
 by `apply <plan id>` with the window's own steps, and written to the command line's own record
 before it happens, so `recover` can settle a batch that was interrupted. `undo <batch>` puts back
 what the window could: a new file goes, an overwritten file gets its old bytes back from the copy

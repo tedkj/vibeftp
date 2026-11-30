@@ -1247,10 +1247,10 @@ impl Remote {
     }
 
     /// `upload_file` from a file the caller opened (the command line's held handle).
-    pub async fn upload_file_from(&self, file: std::fs::File, remote: &str, fresh: Fresh, ctx: &Ctx) -> Result<()> {
+    pub async fn upload_file_from(&self, file: std::fs::File, remote: &str, offset: u64, fresh: Fresh, ctx: &Ctx) -> Result<()> {
         match self {
-            Remote::Ftp(c) => c.upload_file_from(file, remote, 0, fresh, ctx).await,
-            Remote::Sftp(c) => c.upload_file_from(file, remote, 0, fresh, ctx).await,
+            Remote::Ftp(c) => c.upload_file_from(file, remote, offset, fresh, ctx).await,
+            Remote::Sftp(c) => c.upload_file_from(file, remote, offset, fresh, ctx).await,
         }
     }
 

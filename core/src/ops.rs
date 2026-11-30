@@ -1114,8 +1114,11 @@ pub async fn download_into(
 /// `fresh` = Listed for a name a listing showed free (SFTP creates exclusively, FTP looks right
 /// before STOR: a file that took the name since is `NameTaken`, never replaced), No for a replace
 /// the plan agreed to (SFTP truncates in place, FTP's STOR replaces). On a link of the session's
-/// pool; no conflict question (a question would end it), no retry. The window never calls it.
-pub async fn upload_from(state: &Core, session: String, remote: String, file: std::fs::File, fresh: crate::protocol::Fresh, cancel: Arc<AtomicBool>, report: crate::protocol::ReportFn) -> Result<()> {
+/// pool; no conflict question (a question would end it), no retry. `offset` > 0 continues the
+/// server file from there (the window's Resume: SFTP writes at the offset after checking the file
+/// is still that long, FTP appends after the same check). The window never calls it.
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_from(state: &Core, session: String, remote: String, file: std::fs::File, offset: u64, fresh: crate::protocol::Fresh, cancel: Arc<AtomicBool>, report: crate::protocol::ReportFn) -> Result<()> {
     let sess = state.session(&session)?;
     let ctx = Ctx {
         id: new_id("cli", state),
@@ -1136,7 +1139,7 @@ pub async fn upload_from(state: &Core, session: String, remote: String, file: st
         part: Default::default(),
     };
     let lease = sess.lease().await?;
-    let r = lease.remote.upload_file_from(file, &remote, fresh, &ctx).await;
+    let r = lease.remote.upload_file_from(file, &remote, offset, fresh, &ctx).await;
     if lease.remote.is_dead() {
         lease.mark_stale();
     }

@@ -3,13 +3,16 @@
 //! bar (contract 2, F12, F20, F23); the server side is the window's engine
 //! (`vibeftp_core::ops::remote_stat`, `remote_list`, `download_into`).
 //!
-//! THE DESTINATION IS JUDGED, WALKED AND HELD. `--to` passes the path rule with no server at all
-//! (the local side stays strict: no share, mapped network drive or device), must be an existing
-//! folder (it is never made), not inside VibeFTP's own folders nor holding one, and (elevated, or
-//! when the token cannot be read) not inside Windows, Program Files or a Startup folder; then the
-//! guard walks it from its drive down (`guard::walk`: each step opened as itself, a junction onto a
-//! local disk judged by its target, a symbolic link refused, only this PC's own disks) and holds the
-//! last folder for the whole command.
+//! THE DESTINATION IS JUDGED, WALKED AND HELD. `--to` passes the path rule (no device form, no
+//! share written as `\\server\share`: a share is taken by the drive letter the person mapped to
+//! it), must be an existing folder (it is never made), not inside VibeFTP's own folders nor holding
+//! one, and (elevated, or when the token cannot be read) not inside Windows, Program Files or a
+//! Startup folder; then on this PC's own disks the guard walks it from its drive down
+//! (`guard::walk`: each step opened as itself, a junction onto a local disk judged by its target, a
+//! symbolic link refused), and on a drive letter mapped to a server (`mapped_parts`, the owner's
+//! direction of 2026-11-25: the person's own NAS) it is reached by handle from that drive's root,
+//! each name opened as itself relative to the one above (`reach_mapped`: a link of any kind
+//! refused, never followed). Either way the last folder is held for the whole command.
 //!
 //! NEVER THROUGH A LINK, NEVER BY PATH. Every folder below `--to` is opened, or made new, relative
 //! to the folder handle above it (`NtCreateFile` with `RootDirectory`, FILE_OPEN_REPARSE_POINT),
@@ -29,8 +32,15 @@
 //! same handle, as the window marks a download (`zone_identifier`: Internet zone and the server's
 //! address). Whole, it is renamed to its own name by its handle inside its folder's handle, never
 //! replacing: a file that took the name meanwhile wins, the row says `exists` and the part goes.
-//! A file already there is never replaced (`exists`, its size beside). Nothing downloaded is ever
-//! opened, run or previewed.
+//! A file already there is left as it is (`exists`, its size beside) unless `--if-exists` says
+//! otherwise, as the window's question does: `overwrite` downloads into a part as above and then
+//! renames it over the file by handle (ReplaceIfExists inside the held folder: a link there loses
+//! its name, its target is never written), only while the file there is still the one looked at
+//! (its id, else its size and time: `changed`); `newer` does so only when the server's time is
+//! later than the file's; `resume` continues a shorter plain file in place from its length, as the
+//! window's Resume does (a file as long or longer counts as done, `complete`), the server file
+//! proved unchanged since it was listed. A folder or a link at the name is never replaced. Nothing
+//! downloaded is ever opened, run or previewed.
 //!
 //! THE COMMAND LINE'S OWN RECORD. `<local_data>\cli\get\<volume>-<folder id>.json` (the held
 //! destination's identity, so a junction's other spelling is the same record) lists every part
@@ -46,10 +56,14 @@
 //! and a known, unchanged time (the engine checks those again on the server's own answer before the
 //! first byte); else a proved part is deleted by its handle and the file starts again under a new
 //! name, and an unproved one is left alone and named in the result (`left_alone`). Without
-//! `--resume` a proved part of a file asked again is deleted and the file starts over.
+//! `--resume` a proved part of a file asked again is deleted and the file starts over. A
+//! destination whose file system gives no identities (FAT, exFAT) keeps no record (its parts could
+//! not be proved again): a get there works without `--resume`, its lock is keyed by the folder's
+//! path, and a part a kill left there is named and left alone by the next get.
 //!
-//! LIMITS. The plan holds at most 100 000 files and folders and 64 MB of their paths, walked within
-//! `--max` (more is `too_many`, nothing downloaded); past `--limit` rows are counted, not kept. The
+//! LIMITS. The plan holds at most `--max-items` files and folders (100 000 by default, 200 000 at
+//! most: `tree`'s bound) and 64 MB of their paths, walked within `--max` (more is `too_many`,
+//! nothing downloaded); past `--limit` rows are counted, not kept. The
 //! server's sizes are added up before the first byte: over `--max-bytes` (10 GiB by default) the
 //! command is refused, and so it is when the drive's free space is short of them plus 512 MiB;
 //! while it runs, the bytes really received are counted and the download stops at `--max-bytes`
@@ -83,14 +97,18 @@ pub struct GetArgs {
     pub paths: Vec<String>,
     pub to: OsString,
     pub resume: bool,
+    /// What to do with a file already at a name: `skip`, `overwrite`, `newer` or `resume`.
+    pub if_exists: String,
+    /// The most files and folders one get takes (`--max-items`).
+    pub max_items: usize,
     pub max_bytes: u64,
     pub max: Duration,
     pub passive: bool,
 }
 
-/// How deep a folder is walked, and how many files one get takes at most.
+/// How deep a folder is walked, and how many files one get takes by default.
 const GET_DEPTH: usize = 64;
-const GET_FILES: usize = 100_000;
+pub(crate) const GET_FILES: usize = 100_000;
 /// The record: the most bytes read, and the most parts it lists.
 const RECORD_CAP: u64 = 8 << 20;
 const RECORD_PARTS: usize = 10_000;
@@ -185,9 +203,22 @@ struct Info {
     size: u64,
     links: u32,
     id: Option<(u64, [u8; 16])>,
+    /// The last write, ms since 1970 (None when the file system gives none).
+    written: Option<u64>,
+    /// Looked at by a name it answers to only as its short (8.3) name (`look`): another file.
+    aliased: bool,
 }
 
 impl Info {
+    /// Whether `now` is still the file `seen` was: not a folder or link, not reached by another's
+    /// short name, the same identity where the file system gives one, else the same size and last
+    /// write.
+    fn same_file(&self, now: &Info) -> bool {
+        !now.is_dir() && !now.is_link() && !now.aliased && match (self.id, now.id) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.size == now.size && self.written == now.written,
+        }
+    }
     fn is_link(&self) -> bool {
         self.attrs & A_REPARSE != 0 && self.tag & SURROGATE != 0
     }
@@ -236,40 +267,44 @@ fn info(h: HANDLE) -> std::io::Result<Info> {
         if GetFileInformationByHandleEx(h, FileStandardInfo, (&mut s as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32) == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let mut b: windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO = std::mem::zeroed();
+        let basic = GetFileInformationByHandleEx(h, windows_sys::Win32::Storage::FileSystem::FileBasicInfo, (&mut b as *mut windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO).cast(), size_of::<windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO>() as u32) != 0;
+        // FILETIME ticks (100 ns since 1601) to ms since 1970.
+        let written = (basic && b.LastWriteTime > 116_444_736_000_000_000).then(|| ((b.LastWriteTime - 116_444_736_000_000_000) / 10_000) as u64);
         Ok(Info {
             attrs: t.FileAttributes,
             tag: if t.FileAttributes & A_REPARSE != 0 { t.ReparseTag } else { 0 },
             size: if t.FileAttributes & A_DIRECTORY != 0 { 0 } else { s.EndOfFile.max(0) as u64 },
             links: s.NumberOfLinks,
             id: identity(h),
+            written,
+            aliased: false,
         })
     }
 }
 
-/// The last part of the name the handle was opened under, as the volume stores it (FileNameInfo):
-/// a folder reached by its short (8.3) name answers with its long one.
+/// The last part of the handle's name as the volume stores it: a file or folder reached by its
+/// short (8.3) name answers with its long one.
 fn stored_name(h: HANDLE) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_INFO, FileNameInfo, GetFileInformationByHandleEx};
-    let mut buf = vec![0u64; 8 * 1024];
-    // SAFETY: an open handle and an 8-byte aligned buffer of the size given.
-    if unsafe { GetFileInformationByHandleEx(h, FileNameInfo, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) } == 0 {
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    // The NORMALIZED final path (flag 0: long names, as the volume stores them; VOLUME_NAME_NONE,
+    // 4): FileNameInfo answers with the name as it was opened, a short (8.3) one included, so it
+    // cannot tell a file reached by another's short name (FTPP-2-1, shown on scratch).
+    let mut buf = vec![0u16; 32 * 1024];
+    // SAFETY: an open handle and a buffer of the length given.
+    let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 4) } as usize;
+    if n == 0 || n >= buf.len() {
         return None;
     }
-    // SAFETY: Windows filled a FILE_NAME_INFO at the buffer's start; its name follows its length.
-    let len = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const FILE_NAME_INFO) }.FileNameLength as usize / 2;
-    let at = std::mem::offset_of!(FILE_NAME_INFO, FileName);
-    if at + len * 2 > buf.len() * 8 {
-        return None;
-    }
-    // SAFETY: `len` units after the header, inside the buffer (checked above).
-    let name = unsafe { std::slice::from_raw_parts((buf.as_ptr() as *const u8).add(at) as *const u16, len) };
-    let full = String::from_utf16_lossy(name);
+    let full = String::from_utf16_lossy(&buf[..n]);
     Some(full.rsplit('\\').next().unwrap_or("").to_string())
 }
 
 /// The open file renamed to `name` inside the folder `root`, by both handles
-/// (`FileRenameInformation`, ReplaceIfExists off): never replacing anything.
-fn rename_no_replace(h: HANDLE, root: HANDLE, name: &[u16]) -> std::io::Result<()> {
+/// (`FileRenameInformation`): with `replace` off never replacing anything; on
+/// (`--if-exists overwrite`) the name's entry replaced: a link or hard link there loses that name,
+/// its target is never written; a folder there refuses.
+fn rename_by(h: HANDLE, root: HANDLE, name: &[u16], replace: bool) -> std::io::Result<()> {
     use windows_sys::Wdk::Storage::FileSystem::{FILE_RENAME_INFORMATION, NtSetInformationFile};
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     let header = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
@@ -278,7 +313,8 @@ fn rename_no_replace(h: HANDLE, root: HANDLE, name: &[u16]) -> std::io::Result<(
     let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFORMATION;
     // SAFETY: an 8-byte aligned buffer large enough for the header and the name with its NUL.
     unsafe {
-        (*info).Anonymous.Flags = 0;
+        // ReplaceIfExists is the union's low byte.
+        (*info).Anonymous.Flags = u32::from(replace);
         (*info).RootDirectory = root;
         (*info).FileNameLength = (name.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName) as *mut u16, name.len());
@@ -325,7 +361,7 @@ pub(crate) fn part_name(name: &str) -> bool {
 
 /// Why a folder below the destination was not reached.
 #[derive(Debug, PartialEq, Eq)]
-enum DirErr {
+pub(crate) enum DirErr {
     Link,
     FileInWay,
     ShortName,
@@ -348,7 +384,7 @@ impl DirErr {
 /// The folder `name` inside `parent`, opened as itself (made new when missing and `make`): a link
 /// of any kind is `Link` (never gone through), a file `FileInWay`, a folder that answers to the
 /// name only as another's short name `ShortName`.
-fn open_dir(parent: HANDLE, name: &str, make: bool) -> Result<OwnedHandle, DirErr> {
+pub(crate) fn open_dir(parent: HANDLE, name: &str, make: bool) -> Result<OwnedHandle, DirErr> {
     let n = units(name);
     let access = LIST | TRAVERSE | READ_ATTRS | SYNC;
     let opts = DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS;
@@ -369,7 +405,7 @@ fn open_dir(parent: HANDLE, name: &str, make: bool) -> Result<OwnedHandle, DirEr
     if !i.is_dir() {
         return Err(DirErr::FileInWay);
     }
-    if stored_name(raw(&h)).is_none_or(|s| vibeftp_core::protocol::case_key(&s) != vibeftp_core::protocol::case_key(name)) {
+    if !stored_matches(raw(&h), name) {
         return Err(DirErr::ShortName);
     }
     Ok(h)
@@ -384,12 +420,34 @@ fn dir_status(s: i32) -> DirErr {
 }
 
 /// What is at `name` in the folder, looked at as itself (attributes only, never followed): None
-/// when nothing is.
+/// when nothing is. `aliased` when the file answers to `name` only as its short (8.3) name (a
+/// server file called `REPORT~1.TXT` would otherwise land on the local `Report final 2024.txt`):
+/// the name the volume stores is compared with the one asked, as `open_dir` does for folders.
 fn look(folder: HANDLE, name: &str) -> Result<Option<Info>, i32> {
     match nt_open(folder, &units(name), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, OPEN_REPARSE | SYNCHRONOUS) {
-        Ok(h) => info(raw(&h)).map(Some).map_err(|e| e.raw_os_error().unwrap_or(0)),
+        Ok(h) => {
+            let mut i = info(raw(&h)).map_err(|e| e.raw_os_error().unwrap_or(0))?;
+            i.aliased = !stored_matches(raw(&h), name);
+            Ok(Some(i))
+        }
         Err(ST_NAME_NOT_FOUND | ST_PATH_NOT_FOUND) => Ok(None),
         Err(s) => Err(dos(s)),
+    }
+}
+
+/// Whether the name the volume stores for an open handle is `name` (case-blind): false for a file
+/// or folder reached by another's short name, or one whose name cannot be read.
+pub(crate) fn stored_matches(h: HANDLE, name: &str) -> bool {
+    name_matches(stored_name(h).as_deref(), name)
+}
+
+/// `stored_matches` on the stored name read (None: the volume would not say, FAT, exFAT and some
+/// SMB servers): equal case-blind; with no stored name, a name is taken as a possible alias only
+/// when it holds `~` (every generated short name does), so such a volume is not refused whole.
+pub(crate) fn name_matches(stored: Option<&str>, name: &str) -> bool {
+    match stored {
+        Some(s) => vibeftp_core::protocol::case_key(s) == vibeftp_core::protocol::case_key(name),
+        None => !name.contains('~'),
     }
 }
 
@@ -402,6 +460,22 @@ fn open_part(folder: HANDLE, name: &str, make: bool) -> Result<std::fs::File, i3
 
 /// The Mark of the Web on the open file, through its handle (its `:Zone.Identifier` stream, as the
 /// window's download writes it by name).
+/// The Mark of the Web's text for this get, and how many files could not take it (FAT, exFAT and
+/// some shares hold no streams): the result tells the truth (`mark_of_the_web`, `unmarked`).
+struct Zone {
+    text: String,
+    unmarked: std::cell::Cell<usize>,
+}
+
+impl Zone {
+    /// The mark on the open file (best effort, as the window marks a download): a failure counted.
+    fn mark(&self, file: &std::fs::File) {
+        if mark_of_the_web(file, &self.text).is_err() {
+            self.unmarked.set(self.unmarked.get() + 1);
+        }
+    }
+}
+
 fn mark_of_the_web(file: &std::fs::File, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     // Shared every way: the part is open with delete access, and NTFS weighs a stream's open
@@ -471,8 +545,11 @@ fn read_record(own: &guard::OwnFolder, name: &str) -> (Record, bool) {
     }
 }
 
-fn write_record(own: &guard::OwnFolder, name: &str, r: &Record) -> bool {
-    serde_json::to_vec(r).is_ok_and(|b| own.write(name, &b, true).is_ok())
+/// The record written whole (None: a destination with no identities keeps none), across a
+/// moment's hold of the file by another program (`cli::patient_write`).
+fn write_record(own: &guard::OwnFolder, name: Option<&str>, r: &Record) -> bool {
+    let Some(name) = name else { return true };
+    serde_json::to_vec(r).is_ok_and(|b| cli::patient_write(own, name, &b, true).is_ok())
 }
 
 // ---------- planning ----------
@@ -582,6 +659,8 @@ fn name_refused(name: &str) -> Option<&'static str> {
 struct Budget {
     items: usize,
     path_bytes: usize,
+    /// `--max-items`.
+    max_items: usize,
     deadline: Instant,
 }
 
@@ -596,11 +675,18 @@ impl Budget {
     fn take(&mut self, it: &Item) -> Result<(), PlanStop> {
         self.items += 1;
         self.path_bytes += it.remote.len() + it.rel.iter().map(String::len).sum::<usize>();
-        if self.items > GET_FILES || self.path_bytes > cli::WALK_PATH_BYTES { Err(PlanStop::TooMany) } else { Ok(()) }
+        if self.items > self.max_items || self.path_bytes > cli::WALK_PATH_BYTES { Err(PlanStop::TooMany) } else { Ok(()) }
     }
 
+    /// The deadline, and a background run's stop, looked at while the listing goes on.
     fn in_time(&self) -> Result<(), PlanStop> {
-        if Instant::now() >= self.deadline { Err(PlanStop::Fail(Fail::Deadline)) } else { Ok(()) }
+        if Instant::now() >= self.deadline {
+            Err(PlanStop::Fail(Fail::Deadline))
+        } else if cli::run_stop() {
+            Err(PlanStop::Fail(Fail::Stopped))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -710,12 +796,12 @@ fn plan(engine: &dyn Engine, start: &str, asked: &str, budget: &mut Budget, to_s
 struct Chain<'a> {
     root: HANDLE,
     open: Vec<(String, OwnedHandle)>,
-    _walk: &'a guard::Walked,
+    _dest: &'a Dest,
 }
 
 impl<'a> Chain<'a> {
-    fn new(walk: &'a guard::Walked) -> Chain<'a> {
-        Chain { root: walk.folder().map_or(std::ptr::null_mut(), |h| h.as_raw_handle() as HANDLE), open: Vec::new(), _walk: walk }
+    fn new(dest: &'a Dest) -> Chain<'a> {
+        Chain { root: dest.root(), open: Vec::new(), _dest: dest }
     }
 
     /// The folder `dirs` below the destination (made where `make`), keeping what is already open of
@@ -791,13 +877,247 @@ fn prove(folder: HANDLE, rec: &PartRec) -> Option<(std::fs::File, u64)> {
     (i.is_plain_file() && i.links == 1 && i.id.map(id_text).as_deref() == Some(want)).then_some((f, i.size))
 }
 
+// ---------- a drive letter mapped to a server (the person's NAS) ----------
+
+/// Whether a judged path is on a drive letter that leads to another machine (a mapped drive, a
+/// `subst` onto a share; `remote_letter`): that drive's root as it is opened (`\\?\Z:\`) and the
+/// names below it. A share written as one (`\\server\share\..`, `\\?\UNC\..`) is None here: it
+/// stays the guard's refusal (`network`). Decided from Windows' own drive table, read locally:
+/// nothing is contacted.
+pub(crate) fn mapped_parts(c: &guard::Checked) -> Option<(PathBuf, Vec<OsString>)> {
+    use std::os::windows::ffi::OsStrExt;
+    const BSL: u16 = b'\\' as u16;
+    let v: Vec<u16> = c.as_path().as_os_str().encode_wide().collect();
+    let pre: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let letter = v.len() >= 6 && v[..4] == pre[..] && v[4] < 128 && (v[4] as u8).is_ascii_alphabetic() && v[5] == u16::from(b':') && (v.len() == 6 || v[6] == BSL);
+    if !letter || !remote_letter(v[4]) {
+        return None;
+    }
+    // The letter's server must be one this logon session has a drive letter mapped to (Windows'
+    // own table, `guard::session_servers`), decided BEFORE anything is opened: a letter another
+    // program of the account defined onto a share (DefineDosDevice) is no drive the person mapped.
+    let server = letter_server(&dos_target(v[4])?)?;
+    if !guard::session_servers().iter().any(|s| s.eq_ignore_ascii_case(&server)) {
+        return None;
+    }
+    let root: Vec<u16> = [pre, vec![v[4], u16::from(b':'), BSL]].concat();
+    let parts = v.get(7..).unwrap_or(&[]).split(|&u| u == BSL).filter(|p| !p.is_empty()).map(OsString::from_wide).collect();
+    Some((PathBuf::from(OsString::from_wide(&root)), parts))
+}
+
+/// Whether a drive letter leads to another machine: its type is remote, or Windows' drive table of
+/// this logon session (read locally) names a network redirector or a share for it.
+fn remote_letter(l: u16) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = [l, u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-ended root path.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } == 4 {
+        return true;
+    }
+    let t = dos_target(l).unwrap_or_default().to_ascii_lowercase();
+    t.starts_with(r"\??\unc\") || t.starts_with(r"\device\mup\") || t.contains("redirector")
+}
+
+/// A drive letter's first target in Windows' drive table of this logon session (`QueryDosDeviceW`,
+/// read locally, nothing contacted).
+fn dos_target(l: u16) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let name = [l, u16::from(b':'), 0];
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: a NUL-ended device name and a buffer of the length given.
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n.min(buf.len())]).split('\0').next().unwrap_or("").to_string())
+}
+
+/// The server a drive's device name leads to: `\??\UNC\server\share`, a redirector's
+/// `...\;Z:<id>\server\share` (the part after the last `;` segment), `\Device\Mup\server\share`.
+pub(crate) fn letter_server(target: &str) -> Option<String> {
+    let low = target.to_ascii_lowercase();
+    let rest: Vec<&str> = if low.starts_with(r"\??\unc\") {
+        target[8..].split('\\').collect()
+    } else {
+        let parts: Vec<&str> = target.split('\\').collect();
+        match parts.iter().rposition(|p| p.starts_with(';')) {
+            Some(at) => parts[at + 1..].to_vec(),
+            None if low.starts_with(r"\device\mup\") => target[12..].split('\\').collect(),
+            None => return None,
+        }
+    };
+    rest.first().filter(|s| !s.is_empty()).map(|s| s.to_string())
+}
+
+/// A mapped drive's root (`mapped_parts`) opened as itself (`Services::net_open`): a folder, no
+/// link, listing access, shared every way; and Windows must say it is on another machine (its
+/// final path `\\?\UNC\...`), else it is no mapped drive's root (a letter that is local after all
+/// is the guard's walk's).
+pub(crate) fn open_mapped_root(root: &Path) -> std::io::Result<OwnedHandle> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW, OPEN_EXISTING};
+    let z: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-ended path; the handle is owned below.
+    let h = unsafe { CreateFileW(z.as_ptr(), LIST | TRAVERSE | READ_ATTRS | SYNC, SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a handle just made, owned by nothing else.
+    let h = unsafe { OwnedHandle::from_raw_handle(h as _) };
+    let i = info(raw(&h))?;
+    if i.is_link() || !i.is_dir() {
+        return Err(std::io::Error::from_raw_os_error(267));
+    }
+    let mut buf = vec![0u16; 32 * 1024];
+    // SAFETY: the open handle and a buffer of the length given.
+    let n = unsafe { GetFinalPathNameByHandleW(raw(&h), buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    if n == 0 || n >= buf.len() || !String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase().starts_with(r"\\?\unc\") {
+        return Err(std::io::Error::other("not a mapped drive's root"));
+    }
+    Ok(h)
+}
+
+/// A path on a mapped drive reached by handle from the drive's root (`reach_mapped`): the last
+/// folder (for a file, the folder it is in), and whether the path itself is a folder.
+pub(crate) struct Mapped {
+    pub folder: OwnedHandle,
+    pub is_folder: bool,
+}
+
+/// The names below a mapped drive's root opened one at a time, each as itself relative to the one
+/// above (`open_dir`): a link of any kind refused (`link`), never followed; a short (8.3) name
+/// spelling, an odd name, or one that is not Unicode refused (`odd_name`), as the guard's walk
+/// refuses them. The last name may be a file (not a link): then its folder is held.
+pub(crate) fn reach_mapped(net_open: &dyn Fn(&Path) -> std::io::Result<OwnedHandle>, root: &Path, parts: &[OsString]) -> Result<Mapped, guard::WalkRefusal> {
+    use guard::WalkRefusal as W;
+    let mut cur = net_open(root).map_err(|e| match e.raw_os_error() {
+        Some(2 | 3) => W::Missing { at: 0 },
+        Some(267) => W::NotAFolder,
+        Some(c) => W::Os(c as u32),
+        None => W::Device,
+    })?;
+    for (k, name) in parts.iter().enumerate() {
+        let Some(n) = name.to_str().filter(|n| guard::check_new_name(OsStr::new(n)).is_ok()) else { return Err(W::OddName) };
+        match open_dir(raw(&cur), n, false) {
+            Ok(h) => cur = h,
+            Err(DirErr::FileInWay) if k + 1 == parts.len() => {
+                return match look(raw(&cur), n) {
+                    Ok(Some(i)) if i.is_link() => Err(W::Link),
+                    // A file named by its short (8.3) name, as the guard's walk refuses one.
+                    Ok(Some(i)) if i.aliased => Err(W::OddName),
+                    Ok(Some(_)) => Ok(Mapped { folder: cur, is_folder: false }),
+                    Ok(None) => Err(W::Missing { at: k }),
+                    Err(c) => Err(W::Os(c as u32)),
+                };
+            }
+            Err(DirErr::Link) => return Err(W::Link),
+            Err(DirErr::Missing) => return Err(W::Missing { at: k }),
+            Err(DirErr::FileInWay) => return Err(W::NotAFolder),
+            Err(DirErr::ShortName) => return Err(W::OddName),
+            Err(DirErr::Io(c)) => return Err(W::Os(c as u32)),
+        }
+    }
+    Ok(Mapped { folder: cur, is_folder: true })
+}
+
+/// A folder's entries read through its handle (`FileIdBothDirectoryInfo`, never by name, nothing in
+/// it opened, so no placeholder is fetched): name, link (a name surrogate), placeholder, folder. At
+/// most `cap`; `cut` when there were more. For put's walk of a folder on a mapped drive.
+pub(crate) struct RawEntry {
+    pub name: OsString,
+    pub link: bool,
+    pub placeholder: bool,
+    pub folder: bool,
+}
+
+pub(crate) fn list_raw(h: HANDLE, cap: usize) -> std::io::Result<(Vec<RawEntry>, bool)> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
+    let mut out = Vec::new();
+    let mut buf = vec![0u64; 8 * 1024];
+    let mut first = true;
+    loop {
+        let class = if first { FileIdBothDirectoryRestartInfo } else { FileIdBothDirectoryInfo };
+        first = false;
+        // SAFETY: the folder's handle and an 8-byte aligned buffer of the size given.
+        if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) } == 0 {
+            let e = std::io::Error::last_os_error();
+            return if e.raw_os_error() == Some(18) { Ok((out, false)) } else { Err(e) };
+        }
+        let base = buf.as_ptr() as *const u8;
+        let mut at = 0usize;
+        loop {
+            // SAFETY: Windows filled whole entries from `base`; each says where the next is.
+            let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_BOTH_DIR_INFO) };
+            let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+            // SAFETY: the entry's name, FileNameLength bytes after its header, inside the buffer.
+            let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.FileNameLength as usize / 2) };
+            if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
+                if out.len() >= cap {
+                    return Ok((out, true));
+                }
+                // With a reparse point, EaSize holds its tag.
+                let link = e.FileAttributes & A_REPARSE != 0 && e.EaSize & SURROGATE != 0;
+                out.push(RawEntry { name: OsString::from_wide(name), link, placeholder: !link && e.FileAttributes & A_PLACEHOLDER != 0, folder: e.FileAttributes & A_DIRECTORY != 0 });
+            }
+            if e.NextEntryOffset == 0 {
+                break;
+            }
+            at += e.NextEntryOffset as usize;
+        }
+    }
+}
+
+/// A file inside a held folder opened to read, as itself: a regular file (no folder, no reparse
+/// point of any kind, no placeholder), shared for reading and writing. For put's walk of a folder
+/// on a mapped drive (`guard::open_at`'s rule there).
+pub(crate) fn open_file_raw(folder: HANDLE, name: &str) -> Option<std::fs::File> {
+    let h = nt_open(folder, &units(name), GENERIC_READ | READ_ATTRS | SYNC, SHARE_READ | 2, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).ok()?;
+    info(raw(&h)).ok().filter(Info::is_plain_file)?;
+    Some(std::fs::File::from(h))
+}
+
+/// An online-only (cloud placeholder) file inside a held folder opened to read, as the window reads
+/// one (`--download-online`): first looked at as itself (no link of any kind, not a folder), then
+/// opened without stopping at its reparse point, so the sync client fetches it when it is read,
+/// and that open must be the very file looked at (by identity): a link swapped in meanwhile, which
+/// that open would follow, is refused.
+pub(crate) fn open_online(folder: HANDLE, name: &str) -> Option<std::fs::File> {
+    let looked = nt_open(folder, &units(name), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).ok()?;
+    let first = info(raw(&looked)).ok().filter(|i| !i.is_link() && !i.is_dir())?;
+    let h = nt_open(folder, &units(name), GENERIC_READ | READ_ATTRS | SYNC, SHARE_READ | 2, FILE_OPEN, NON_DIRECTORY_FILE | SYNCHRONOUS).ok()?;
+    let now = info(raw(&h)).ok()?;
+    (first.id.is_some() && now.id == first.id && !now.is_link() && !now.is_dir()).then(|| std::fs::File::from(h))
+}
+
+/// Where get writes: a folder of this PC's own disks the guard's walk holds, or a folder on a
+/// mapped drive reached by handle (its verbatim path beside it, for the free space and the shown
+/// path).
+enum Dest {
+    Local(guard::Walked),
+    Mapped(OwnedHandle, PathBuf),
+}
+
+impl Dest {
+    fn root(&self) -> HANDLE {
+        match self {
+            Dest::Local(w) => w.folder().map_or(std::ptr::null_mut(), |h| h.as_raw_handle() as HANDLE),
+            Dest::Mapped(h, _) => raw(h),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Dest::Local(w) => w.as_path(),
+            Dest::Mapped(_, p) => p,
+        }
+    }
+}
+
 // ---------- the command ----------
 
 /// What a refused walk of `--to` says.
 pub(crate) fn walk_refusal(given: &Path, r: guard::WalkRefusal) -> Failure {
     use guard::WalkRefusal as W;
     match r {
-        W::Network | W::Device => Failure::refused("The --to folder is on a network drive or a drive that is not this PC's own disk; get writes only to this PC's own disks, by handle, so nothing was done.", "network").with_path(given),
+        W::Network | W::Device => Failure::refused("The --to folder is a share written as \\\\server\\share (give the drive letter mapped to it), or is reached through a link onto another machine, or is on a drive that is neither this PC's own disk nor a mapped drive, so nothing was done.", "network").with_path(given),
         W::Missing { .. } => Failure::refused("The --to path is a folder that does not exist, so nothing was done.", "no_folder").with_path(given),
         W::Link => Failure::refused("The --to path leads through a link that get does not follow, so nothing was done.", "link").with_path(given),
         other => Failure::refused("The --to folder could not be walked to as itself, so nothing was done.", other.word()).with_path(given),
@@ -806,8 +1126,11 @@ pub(crate) fn walk_refusal(given: &Path, r: guard::WalkRefusal) -> Failure {
 
 /// The record's key for a destination: the held folder's identity (volume serial, file id), so
 /// every spelling of one folder is one record. None when the file system gives no identities.
-pub(crate) fn folder_key(walked: &guard::Walked) -> Option<String> {
-    let id = identity(walked.folder()?.as_raw_handle() as HANDLE)?;
+fn key_of(h: HANDLE) -> Option<String> {
+    if h.is_null() {
+        return None;
+    }
+    let id = identity(h)?;
     Some(format!("{:016x}-{}", id.0, id.1.iter().map(|b| format!("{b:02x}")).collect::<String>()))
 }
 
@@ -829,24 +1152,52 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
         return Err(core::role_refusal(app, PathRole::Destination, "--to", given, guard::Refusal::OwnFolder));
     }
     guard::check_output_folder(&c, &call.world.protected, &*svc.probe).map_err(|r| core::role_refusal(app, PathRole::Destination, "--to", given, r))?;
-    let walked = guard::walk(&c, PERSON).map_err(|r| walk_refusal(given, r))?;
-    if walked.folder().is_none() {
-        return Err(walk_refusal(given, guard::WalkRefusal::NotAFolder));
-    }
-    let Some(key) = folder_key(&walked) else {
-        return Err(Failure::refused("The --to folder's drive gives no file identities (FAT or exFAT, say), which get needs to prove its own files again, so nothing was done.", "not_a_folder").with_path(given));
+    // On this PC's own disks: the guard's walk. On a drive letter mapped to a server: by handle
+    // from that drive's root. A share written as \\server\share stays the walk's refusal.
+    let dest = match (svc.net)(&c) {
+        Some((root, parts)) => {
+            let m = reach_mapped(&*svc.net_open, &root, &parts).map_err(|r| walk_refusal(given, r))?;
+            if !m.is_folder {
+                return Err(walk_refusal(given, guard::WalkRefusal::NotAFolder));
+            }
+            Dest::Mapped(m.folder, c.as_path().to_path_buf())
+        }
+        None => {
+            let walked = guard::walk(&c, PERSON).map_err(|r| walk_refusal(given, r))?;
+            if walked.folder().is_none() {
+                return Err(walk_refusal(given, guard::WalkRefusal::NotAFolder));
+            }
+            Dest::Local(walked)
+        }
     };
-    let to_shown = guard::check_path(walked.as_path(), Path::new(""), &guard::NoPlaces).map(|x| x.shown()).unwrap_or_else(|_| walked.as_path().to_path_buf());
+    // A file system with no identities (FAT, exFAT) keeps no record: its parts could not be proved
+    // again, so --resume is refused there and everything else works without a record.
+    let key = key_of(dest.root());
+    if key.is_none() && a.resume {
+        return Err(Failure::refused("The --to folder's drive gives no file identities (FAT or exFAT, say), which --resume needs to prove its own parts again, so nothing was done; without --resume get works there.", "not_a_folder").with_path(given));
+    }
+    let to_shown = match &dest {
+        Dest::Local(w) => guard::check_path(w.as_path(), Path::new(""), &guard::NoPlaces).map(|x| x.shown()).unwrap_or_else(|_| w.as_path().to_path_buf()),
+        Dest::Mapped(..) => c.shown(),
+    };
     // The command line's own record for this folder, and its lock: a refused own folder means
     // nothing is sent and nothing is written. Records over 30 days old that list no part go.
     let own = guard::own_folder(&svc.paths.local_data, &["cli", "get"], true).map_err(|r| cli::own_refusal("local data", r, &svc.paths.local_data))?;
     prune_records(&own);
-    let record_name = format!("{key}.json");
-    let _lock = own.lock(&format!("{key}.lock")).map_err(|e| match e {
+    let record_name = key.as_ref().map(|k| format!("{k}.json"));
+    // Without identities the lock is keyed by the folder's path as reached (case-blind).
+    let lock_name = match &key {
+        Some(k) => format!("{k}.lock"),
+        None => format!("path-{}.lock", &crate::cli_put::sha256_of(dest.path().to_string_lossy().to_lowercase().as_bytes())[..40]),
+    };
+    let _lock = own.lock(&lock_name).map_err(|e| match e {
         guard::AtError::Busy => Failure::new("busy", "Another get is downloading into this folder now, so nothing was done.").with_state("record_busy").with_path(given),
         e => Failure::new("io", "get's own record for this folder could not be locked, so nothing was done.").with_detail(e.word()).with_path(given),
     })?;
-    let (mut record, record_read) = read_record(&own, &record_name);
+    let (mut record, record_read) = match &record_name {
+        Some(n) => read_record(&own, n),
+        None => (Record { format: RECORD_FORMAT, parts: Vec::new() }, true),
+    };
     // The site: judged, its cool-down looked at, logged in.
     let open = cli::connect(svc, &a.site, "get", a.passive, deadline)?;
     let site = open.site.clone();
@@ -855,14 +1206,15 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     // The plan, from the server's listings, within its bounds.
     let (mut items, mut rows) = (Vec::new(), Rows::new(limit));
     let mut top = std::collections::HashSet::new();
-    let mut budget = Budget { items: 0, path_bytes: 0, deadline };
+    let mut budget = Budget { items: 0, path_bytes: 0, max_items: a.max_items, deadline };
+    cli::run_note("listing", 0, 0, 0, 0);
     for p in &a.paths {
         match plan(engine, &open.start, p, &mut budget, &to_shown, &mut items, &mut rows, &mut top) {
             Ok(()) => {}
             Err(stop) => {
                 engine.disconnect();
                 return Err(match stop {
-                    PlanStop::TooMany => Failure::refused("The paths asked hold more than get takes at once (100000 files and folders, 64 MB of paths), so nothing was downloaded; ask for a folder further down.", "too_many").with_items(vec![obj! { "items" => budget.items, "path_bytes" => budget.path_bytes }]),
+                    PlanStop::TooMany => Failure::refused(format!("The paths asked hold more than get takes at once ({} files and folders, 64 MB of paths; --max-items goes up to {}), so nothing was downloaded; ask for a folder further down.", a.max_items, cli::WALK_ITEMS), "too_many").with_items(vec![obj! { "items" => budget.items, "path_bytes" => budget.path_bytes }]),
                     PlanStop::Fail(e) => cli::read_failure(e, "listing"),
                 });
             }
@@ -870,7 +1222,7 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     }
     let local = |rel: &[String]| rel.iter().fold(to_shown.clone(), |p, n| p.join(n)).to_string_lossy().into_owned();
     // What is already here, and what a resume would go on with: the bytes the server will send.
-    let mut chain = Chain::new(&walked);
+    let mut chain = Chain::new(&dest);
     let mut needed = 0u64;
     for it in items.iter().filter(|i| !i.dir) {
         let (dirs, name) = it.rel.split_at(it.rel.len() - 1);
@@ -878,8 +1230,17 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
             needed = needed.saturating_add(it.size);
             continue;
         };
-        if matches!(look(folder, &name[0]), Ok(Some(_))) {
-            continue;
+        match look(folder, &name[0]) {
+            Ok(Some(here)) => {
+                needed = needed.saturating_add(match decide(&a.if_exists, it, &here) {
+                    Local::Keep(_) => 0,
+                    Local::Replace(_) => it.size,
+                    Local::Append(h) => it.size.saturating_sub(h.size),
+                });
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => continue,
         }
         let have = if a.resume { record.parts.iter().find(|r| r.site == site.id && r.remote == it.remote && r.rel == it.rel).and_then(|r| prove(folder, r).map(|(_, len)| (r, len))).filter(|(r, len)| r.size == it.size && r.mtime == it.mtime && it.mtime != 0 && *len <= it.size).map_or(0, |(_, len)| len) } else { 0 };
         needed = needed.saturating_add(it.size.saturating_sub(have));
@@ -889,7 +1250,7 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
         engine.disconnect();
         return Err(Failure::refused("The files to download add up to more than --max-bytes, so nothing was downloaded.", "max_bytes").with_items(vec![obj! { "needed" => needed, "max_bytes" => a.max_bytes }]));
     }
-    if let Some(free) = (svc.free)(walked.as_path())
+    if let Some(free) = (svc.free)(dest.path())
         && free < needed.saturating_add(DISK_MARGIN)
     {
         engine.disconnect();
@@ -897,8 +1258,12 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     }
     // The site's Agents switch, read again every few seconds while files come down (also in the
     // middle of a file): switched off, the file in flight stops, its part kept.
+    // A background run's stop (`stop <id>`) ends it at once, the same way.
     let last_check = std::cell::Cell::new(Instant::now());
     let open_still = || {
+        if cli::run_stop() {
+            return false;
+        }
         if last_check.get().elapsed() < RECHECK {
             return true;
         }
@@ -906,21 +1271,25 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
         cli::load(svc).ok().is_some_and(|s| s.sites.iter().any(|x| x.id == site.id && x.agents() != "off"))
     };
     // The downloads, one file at a time.
-    let zone = vibeftp_core::protocol::zone_identifier(&vibeftp_core::protocol::host_url(&site).unwrap_or_default());
+    let zone = Zone { text: vibeftp_core::protocol::zone_identifier(&vibeftp_core::protocol::host_url(&site).unwrap_or_default()), unmarked: std::cell::Cell::new(0) };
     let received_all = Arc::new(AtomicU64::new(0));
     let mut left_alone: Vec<String> = Vec::new();
     let mut swept: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
     let mut stop: Option<(&'static str, Failure)> = None;
+    let files_total = items.iter().filter(|i| !i.dir).count() as u64;
+    let mut files_done = 0u64;
     let mut iter = items.iter();
     for it in iter.by_ref() {
+        cli::run_note("downloading", files_done, files_total, received_all.load(Ordering::Relaxed), needed);
         if Instant::now() >= deadline {
             stop = Some(("deadline", Failure::new("partial", "get did not finish within --max; what is done is kept, and --resume goes on with the rest.").with_state("deadline")));
             rows.push(Row::new(&it.remote, Some(local(&it.rel)), (!it.dir).then_some(it.size), "not_done", Some("deadline")));
             break;
         }
         if !open_still() {
-            stop = Some(("site_closed", site_closed()));
-            rows.push(Row::new(&it.remote, Some(local(&it.rel)), (!it.dir).then_some(it.size), "not_done", Some("site_closed")));
+            let why = if cli::run_stop() { ("stopped", stopped()) } else { ("site_closed", site_closed()) };
+            rows.push(Row::new(&it.remote, Some(local(&it.rel)), (!it.dir).then_some(it.size), "not_done", Some(why.0)));
+            stop = Some(why);
             break;
         }
         if it.dir {
@@ -929,9 +1298,10 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
             }
             continue;
         }
-        let ctx = Fetch { record: &mut record, own: &own, record_name: &record_name, site: &site, engine, zone: &zone, a: &a, received_all: &received_all, deadline, keep: &open_still, left_alone: &mut left_alone, swept: &mut swept };
+        let ctx = Fetch { record: &mut record, own: &own, record_name: record_name.as_deref(), site: &site, engine, zone: &zone, a: &a, received_all: &received_all, deadline, keep: &open_still, left_alone: &mut left_alone, swept: &mut swept };
         let (row, halt) = fetch(it, &mut chain, ctx, &local(&it.rel));
         rows.push(row);
+        files_done += 1;
         if let Some(h) = halt {
             stop = Some(h);
             break;
@@ -944,24 +1314,28 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     engine.disconnect();
     drop(chain);
     // A record that lists no part any more goes (by its handle); one that still does stays.
-    if record.parts.is_empty() {
-        let _ = guard::delete_at(own.held(), OsStr::new(&record_name));
+    if let Some(n) = &record_name
+        && record.parts.is_empty()
+    {
+        let _ = guard::delete_at(own.held(), OsStr::new(n));
     }
-    let (down, resumed, exists, skipped, failed, not_done) = (rows.count("downloaded"), rows.count("resumed"), rows.count("exists"), rows.count("skipped"), rows.count("failed"), rows.count("not_done"));
+    let (down, resumed, replaced, exists, skipped, failed, not_done) = (rows.count("downloaded"), rows.count("resumed"), rows.count("replaced"), rows.count("exists"), rows.count("skipped"), rows.count("failed"), rows.count("not_done"));
     let received = received_all.load(Ordering::Relaxed);
     let head = match stop.as_ref().map(|s| s.0) {
         Some("deadline") => "get stopped at --max: ",
         Some("site_closed") => "get stopped, the site was closed to agents: ",
+        Some("stopped") => "get was stopped: ",
         Some(_) => "get stopped: ",
         None if failed > 0 => "get finished with failures: ",
         None => "",
     };
     let summary = format!(
-        "{head}{} file{} downloaded ({}) from {}{}{}{}{}.",
-        down + resumed,
-        if down + resumed == 1 { "" } else { "s" },
+        "{head}{} file{} downloaded ({}) from {}{}{}{}{}{}.",
+        down + resumed + replaced,
+        if down + resumed + replaced == 1 { "" } else { "s" },
         cli::size_words(received),
         cli::label(&site),
+        if replaced > 0 { format!("; {replaced} of them replaced a file here") } else { String::new() },
         if exists > 0 { format!("; {exists} already here, left as they are") } else { String::new() },
         if skipped > 0 { format!("; {skipped} skipped") } else { String::new() },
         if failed > 0 { format!("; {failed} failed") } else { String::new() },
@@ -972,13 +1346,14 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
     r.set("files", J::Arr(kept));
     r.set("files_total", total);
     r.set("more", total > limit);
-    r.set("counts", obj! { "downloaded" => down, "resumed" => resumed, "exists" => exists, "skipped" => skipped, "failed" => failed, "not_done" => not_done });
+    r.set("counts", obj! { "downloaded" => down, "resumed" => resumed, "replaced" => replaced, "exists" => exists, "skipped" => skipped, "failed" => failed, "not_done" => not_done });
     r.set("received", received);
     r.set("parts_left", record.parts.iter().filter(|p| p.site == site.id).count());
     r.set("left_alone", J::Arr(left_alone.iter().take(100).map(|n| J::from(n.as_str())).collect()));
     r.set("left_alone_total", left_alone.len());
     r.set("record_read", record_read);
-    r.set("mark_of_the_web", true);
+    r.set("mark_of_the_web", zone.unmarked.get() == 0);
+    r.set("unmarked", zone.unmarked.get());
     let error = match stop {
         Some((_, f)) => Some(f),
         None if failed > 0 || not_done > 0 => Some(Failure::new("partial", "Some files were not downloaded; the rows say why.")),
@@ -989,6 +1364,45 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
 
 fn site_closed() -> Failure {
     Failure::refused("The site was closed to scripts and agents (or removed) in VibeFTP's window while get ran, so it stopped; the file in flight is kept as a part.", "needs_window").with_detail("agents_off")
+}
+
+fn stopped() -> Failure {
+    Failure::new("partial", "get was asked to stop (stop), so it stopped; what is done is kept, and --resume goes on with the rest.").with_state("stopped")
+}
+
+/// What to do about a file already at a name (`--if-exists`, as the window's question answers it).
+enum Local {
+    /// Left as it is: None (skip), or why (`folder_in_way`, `link`, `not_newer`, `complete`).
+    Keep(Option<&'static str>),
+    /// Downloaded into a part and renamed over it while it is still this file.
+    Replace(Info),
+    /// A shorter plain file continued in place from its length (`resume`).
+    Append(Info),
+}
+
+fn decide(if_exists: &str, it: &Item, here: &Info) -> Local {
+    // Another file reached by its short name: never replaced or continued, whatever is asked.
+    if here.aliased {
+        return Local::Keep(Some("short_name"));
+    }
+    if here.is_dir() || here.is_link() {
+        return Local::Keep(Some(if here.is_link() { "link" } else { "folder_in_way" }));
+    }
+    match if_exists {
+        "overwrite" => Local::Replace(*here),
+        // Only a time the server gave, later than the file's own last write.
+        "newer" if it.mtime != 0 && here.written.is_some_and(|w| it.mtime > w) => Local::Replace(*here),
+        "newer" => Local::Keep(Some("not_newer")),
+        // The window's Resume: a server file of no size is fetched whole, a shorter file continued,
+        // one as long or longer counts as done. Only a plain file with one name and an identity
+        // is continued in place; any other is replaced whole.
+        // An empty file there: replaced whole (the window offers no Resume at size 0).
+        "resume" if it.size == 0 || here.size == 0 => Local::Replace(*here),
+        "resume" if here.size >= it.size => Local::Keep(Some("complete")),
+        "resume" if here.is_plain_file() && here.links == 1 && here.id.is_some() => Local::Append(*here),
+        "resume" => Local::Replace(*here),
+        _ => Local::Keep(None),
+    }
 }
 
 /// Records over 30 days old that list no part (or cannot be read) are deleted by the own folder's
@@ -1009,10 +1423,11 @@ fn prune_records(own: &guard::OwnFolder) {
 struct Fetch<'a> {
     record: &'a mut Record,
     own: &'a guard::OwnFolder,
-    record_name: &'a str,
+    /// None: a destination with no identities keeps no record.
+    record_name: Option<&'a str>,
     site: &'a Site,
     engine: &'a dyn Engine,
-    zone: &'a str,
+    zone: &'a Zone,
     a: &'a GetArgs,
     received_all: &'a Arc<AtomicU64>,
     deadline: Instant,
@@ -1036,16 +1451,19 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
     if swept.insert(dirs.to_vec()) {
         sweep_parts(folder, dirs, record, left_alone);
     }
+    // A file already at the name: left, replaced or continued, as --if-exists says.
+    let mut replace: Option<Info> = None;
     match look(folder, name) {
         Ok(None) => {}
-        Ok(Some(i)) => {
-            let mut r = row("exists", None);
-            r.size_here = (!i.is_dir()).then_some(i.size);
-            if i.is_dir() || i.is_link() {
-                r.reason = Some(if i.is_link() { "link" } else { "folder_in_way" });
+        Ok(Some(i)) => match decide(&a.if_exists, it, &i) {
+            Local::Keep(why) => {
+                let mut r = row("exists", why);
+                r.size_here = (!i.is_dir()).then_some(i.size);
+                return (r, None);
             }
-            return (r, None);
-        }
+            Local::Append(seen) => return append(it, folder, name, &seen, Fetch { record, own, record_name, site, engine, zone, a, received_all, deadline, keep, left_alone, swept }, shown),
+            Local::Replace(seen) => replace = Some(seen),
+        },
         Err(code) => {
             let mut r = row("failed", Some("local_error"));
             r.detail = Some(core::os_words(&std::io::Error::from_raw_os_error(code)));
@@ -1060,7 +1478,7 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
         match prove(folder, &rec) {
             Some((f, len)) if a.resume && rec.size == it.size && rec.mtime == it.mtime && it.mtime != 0 && len <= it.size => {
                 // Marked again (the same text) before anything is added.
-                let _ = mark_of_the_web(&f, zone);
+                zone.mark(&f);
                 start = Some((f, len, rec.temp.clone()));
             }
             Some((f, _)) => {
@@ -1094,10 +1512,26 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
             let _ = write_record(own, record_name, record);
         };
         let place = |record: &mut Record, received: u64| -> (Row, Option<(&'static str, Failure)>) {
-            match rename_no_replace(file.as_raw_handle() as HANDLE, folder, &units(name)) {
+            // --if-exists overwrite/newer/resume: the file there is replaced only while it is still
+            // the one looked at (gone meanwhile: the part simply takes the free name).
+            let over = match &replace {
+                None => false,
+                Some(seen) => match look(folder, name) {
+                    Ok(None) => false,
+                    Ok(Some(now)) if seen.same_file(&now) => true,
+                    _ => {
+                        let _ = delete_by(file.as_raw_handle() as HANDLE);
+                        forget(record);
+                        let mut x = row("exists", Some("changed"));
+                        x.received = received;
+                        return (x, None);
+                    }
+                },
+            };
+            match rename_by(file.as_raw_handle() as HANDLE, folder, &units(name), over) {
                 Ok(()) => {
                     forget(record);
-                    let mut x = row(if resumed { "resumed" } else { "downloaded" }, None);
+                    let mut x = row(if over { "replaced" } else if resumed { "resumed" } else { "downloaded" }, None);
                     x.received = received;
                     (x, None)
                 }
@@ -1167,6 +1601,7 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
             Err(Fail::Deadline) => {
                 return (fail("not_done", "deadline", None), Some(("deadline", Failure::new("partial", "get did not finish within --max; what is done is kept, and --resume goes on with the rest.").with_state("deadline"))));
             }
+            Err(Fail::Stopped) if cli::run_stop() => return (fail("not_done", "stopped", None), Some(("stopped", stopped()))),
             Err(Fail::Stopped) => return (fail("not_done", "site_closed", None), Some(("site_closed", site_closed()))),
             Err(Fail::App(_)) if over.load(Ordering::Relaxed) => {
                 // A server that gave no size: a part of it can never be resumed, so it goes.
@@ -1203,13 +1638,18 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
 /// written means the part is deleted again and the get stops (nothing is downloaded without it).
 /// Then the Mark of the Web goes on it. The reason and the stop on a failure.
 #[allow(clippy::type_complexity)]
-fn new_part(folder: HANDLE, it: &Item, site: &Site, record: &mut Record, own: &guard::OwnFolder, record_name: &str, zone: &str) -> Result<(std::fs::File, u64, String), (&'static str, Option<(&'static str, Failure)>)> {
+fn new_part(folder: HANDLE, it: &Item, site: &Site, record: &mut Record, own: &guard::OwnFolder, record_name: Option<&str>, zone: &Zone) -> Result<(std::fs::File, u64, String), (&'static str, Option<(&'static str, Failure)>)> {
     let record_stop = || ("local_error", Some(("record", Failure::new("io", "get's own record could not be written, so it stopped (nothing is downloaded without it).").with_detail("record"))));
     if record.parts.len() >= RECORD_PARTS {
         return Err(record_stop());
     }
     let temp = format!(".vibeftp-cli-{}.part", random_hex());
     let file = open_part(folder, &temp, true).map_err(|_| ("local_error", None))?;
+    // No record (a file system with no identities): the part is made and marked, nothing kept.
+    if record_name.is_none() {
+        zone.mark(&file);
+        return Ok((file, 0, temp));
+    }
     let Some(id) = info(file.as_raw_handle() as HANDLE).ok().and_then(|i| i.id) else {
         let _ = delete_by(file.as_raw_handle() as HANDLE);
         return Err(("local_error", None));
@@ -1221,6 +1661,76 @@ fn new_part(folder: HANDLE, it: &Item, site: &Site, record: &mut Record, own: &g
         return Err(record_stop());
     }
     // Marked before any byte lands, as the window marks a download (best effort, as there).
-    let _ = mark_of_the_web(&file, zone);
+    zone.mark(&file);
     Ok((file, 0, temp))
+}
+
+/// `--if-exists resume` on a shorter plain file: continued in place from its length, as the
+/// window's Resume continues a download. The file is opened by its folder's handle as itself (no
+/// link followed), must still be the one looked at (identity and length) and a plain file with one
+/// name; the server's file must still be the size and time it was listed with (when it gave a
+/// time; the engine checks it on its own answer before the first byte). The person's file is never
+/// deleted or cut below its length: a failure leaves it as long as the bytes that came, and the
+/// same answer continues it later.
+fn append(it: &Item, folder: HANDLE, name: &str, seen: &Info, f: Fetch, shown: &str) -> (Row, Option<(&'static str, Failure)>) {
+    let Fetch { zone, a, received_all, deadline, keep, engine, .. } = f;
+    let row = |state, reason| Row::new(&it.remote, Some(shown.to_string()), Some(it.size), state, reason);
+    let opened = nt_open(folder, &units(name), GENERIC_READ | GENERIC_WRITE | READ_ATTRS | SYNC, SHARE_READ, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).ok().map(std::fs::File::from);
+    let Some(file) = opened.filter(|f| stored_matches(f.as_raw_handle() as HANDLE, name) && info(f.as_raw_handle() as HANDLE).is_ok_and(|now| seen.same_file(&now) && now.is_plain_file() && now.links == 1 && now.size == seen.size)) else {
+        return (row("exists", Some("changed")), None);
+    };
+    let offset = seen.size;
+    // Marked again (the window's text) before anything is added.
+    zone.mark(&file);
+    let Ok(clone) = file.try_clone() else { return (row("failed", Some("local_error")), None) };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let over = Arc::new(AtomicBool::new(false));
+    let base = received_all.load(Ordering::Relaxed);
+    let report: cli::Report = {
+        let (cancel, over, all, max) = (cancel.clone(), over.clone(), received_all.clone(), a.max_bytes);
+        Arc::new(move |done: u64| {
+            let got = base.saturating_add(done.saturating_sub(offset));
+            all.store(got.min(max), Ordering::Relaxed);
+            if got > max {
+                over.store(true, Ordering::Relaxed);
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+    };
+    let source = (it.mtime != 0).then_some((it.size, it.mtime));
+    let got = engine.download(&it.remote, clone, offset, Some(it.size).filter(|&s| s > 0), source, cancel, report, deadline, keep);
+    let mut len = file.metadata().map(|m| m.len()).unwrap_or(offset);
+    if over.load(Ordering::Relaxed) {
+        // Exactly the cap: only bytes this get added are ever cut.
+        let allowed = a.max_bytes.saturating_sub(base);
+        if len > offset + allowed && file.set_len(offset + allowed).is_ok() {
+            len = offset + allowed;
+        }
+    }
+    let received = len.saturating_sub(offset);
+    received_all.store(base.saturating_add(received), Ordering::Relaxed);
+    let fail = |state: &'static str, reason: &'static str, detail: Option<String>| {
+        let mut x = row(state, Some(reason));
+        x.received = received;
+        x.detail = detail;
+        x
+    };
+    match got {
+        Ok(()) if len == it.size => {
+            let mut x = row("resumed", None);
+            x.received = received;
+            (x, None)
+        }
+        Ok(()) => (fail("failed", "server_error", Some("length".into())), None),
+        Err(Fail::Deadline) => (fail("not_done", "deadline", None), Some(("deadline", Failure::new("partial", "get did not finish within --max; what is done is kept, and --if-exists resume goes on with the rest.").with_state("deadline")))),
+        Err(Fail::Stopped) if cli::run_stop() => (fail("not_done", "stopped", None), Some(("stopped", stopped()))),
+        Err(Fail::Stopped) => (fail("not_done", "site_closed", None), Some(("site_closed", site_closed()))),
+        Err(Fail::App(_)) if over.load(Ordering::Relaxed) => (fail("not_done", "max_bytes", None), Some(("max_bytes", Failure::new("partial", "The bytes received reached --max-bytes, so get stopped; --if-exists resume with a larger --max-bytes goes on.").with_state("max_bytes")))),
+        Err(Fail::App(e)) if e.is_connection_error() => (fail("not_done", "connection", Some(e.kind())), Some(("connection", Failure::new("partial", "The connection to the server dropped, so get stopped; --if-exists resume goes on with the rest.").with_detail(e.kind())))),
+        Err(Fail::App(e)) if e.is_storage_error() => (fail("failed", "disk_full", Some(e.kind())), Some(("disk_full", Failure::new("partial", "The drive is full (or a quota was reached), so get stopped.").with_state("disk_space")))),
+        Err(Fail::App(e)) => {
+            let reason = if matches!(e, AppError::SourceChanged { .. }) { "changed" } else { "server_error" };
+            (fail("failed", reason, Some(e.kind())), None)
+        }
+    }
 }

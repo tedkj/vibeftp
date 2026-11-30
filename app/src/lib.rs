@@ -4,10 +4,12 @@
 pub mod backend;
 pub mod check;
 pub mod cli;
+pub mod cli_bg;
 pub mod cli_core;
 pub mod cli_get;
 pub mod cli_put;
 pub mod cli_guard;
+pub mod cli_runs;
 pub mod controller;
 pub mod format;
 #[cfg(windows)]
