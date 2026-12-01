@@ -240,19 +240,30 @@ pub const CHUNK: usize = 256 * 1024;
 
 /// What one folder listing from a server may hold (IN-VibeFTP-1, -2). Past any bound the
 /// listing fails with a reason; it is never shown as complete. `line`: one LIST/MLSD line, or one
-/// SFTP name; `bytes`: the FTP data stream, or the SFTP names and long names together.
+/// SFTP name; `bytes`: the FTP data stream, or the SFTP names and long names together; `memory`:
+/// what the rows take to hold once read (each row's name and its path, which repeats the folder's,
+/// and on FTP its line), so a server's deep folder of many long names cannot make one listing
+/// take gigabytes while its text stays inside `bytes`.
 #[derive(Clone, Copy, Debug)]
 pub struct ListBounds {
     pub entries: usize,
     pub bytes: usize,
     pub line: usize,
     pub deadline: std::time::Duration,
+    pub memory: usize,
 }
 
 /// 250,000 rows (Pure-FTPd's default cut is 10,000; a camera dump folder can hold 100,000),
-/// 64 MiB, 16 KiB a row (a name is at most 255 UTF-16 units), five minutes.
-pub const LIST_BOUNDS: ListBounds =
-    ListBounds { entries: 250_000, bytes: 64 << 20, line: 16 * 1024, deadline: std::time::Duration::from_secs(300) };
+/// 64 MiB, 16 KiB a row (a name is at most 255 UTF-16 units), five minutes, and 128 MiB to hold
+/// (kind to a small PC; a camera dump of 100,000 photos with 30-character names takes about
+/// 25 MiB on FTP, each row counted with its line twice, its name and its path).
+pub const LIST_BOUNDS: ListBounds = ListBounds {
+    entries: 250_000,
+    bytes: 64 << 20,
+    line: 16 * 1024,
+    deadline: std::time::Duration::from_secs(300),
+    memory: 128 << 20,
+};
 
 /// `64 MB`, `16 KB`, `300 bytes`.
 fn size_words(n: usize) -> String {
@@ -282,6 +293,9 @@ impl ListBounds {
     }
     pub(crate) fn too_slow(&self, dir: &str) -> AppError {
         listing_refused(dir, &format!("took longer than {} s to arrive", self.deadline.as_secs()))
+    }
+    pub(crate) fn too_much(&self, dir: &str) -> AppError {
+        listing_refused(dir, &format!("would take more than {} of memory with its names and paths", size_words(self.memory)))
     }
 }
 
@@ -991,6 +1005,17 @@ impl Remote {
         password: &str,
         known_fingerprint: Option<String>,
     ) -> Result<(Self, String, Option<String>)> {
+        Self::connect_keyed(site, password, known_fingerprint, None).await
+    }
+
+    /// `connect` with the site's SSH key file as its text, read by the caller (`KeyText`; the
+    /// command line's, read by handle through its guard); `None` reads the file by its path.
+    pub async fn connect_keyed(
+        site: &Site,
+        password: &str,
+        known_fingerprint: Option<String>,
+        key: Option<&sftp::KeyText>,
+    ) -> Result<(Self, String, Option<String>)> {
         // Resolvers and TLS take host names in their ASCII (punycode) form.
         let ascii;
         let site = match ascii_host(&site.host)? {
@@ -1003,7 +1028,7 @@ impl Remote {
         match site.protocol {
             crate::types::Protocol::Sftp => {
                 let (conn, cwd, fp) =
-                    sftp::SftpConn::connect(site, password, known_fingerprint).await?;
+                    sftp::SftpConn::connect(site, password, known_fingerprint, key).await?;
                 Ok((Remote::Sftp(conn), cwd, Some(fp)))
             }
             _ => {

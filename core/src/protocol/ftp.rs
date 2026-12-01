@@ -1520,13 +1520,16 @@ fn list_in(i: &mut Inner, path: &str, strict: bool) -> Result<Vec<Entry>> {
 
 /// `list_in`, its lines, names and paths together held to `budget` bytes when one is given (the
 /// command line's: an entry's path repeats its folder's, so a deep folder of many names costs far
-/// more than its listing's text); `None`: the window's, unchanged.
+/// more than its listing's text); `None`: the window's, held to the listing's own `memory` bound
+/// (far above any honest folder; the command line's budget is below it).
 fn list_in_bounded(i: &mut Inner, path: &str, strict: bool, budget: Option<usize>) -> Result<Vec<Entry>> {
+    let bounds = i.bounds;
     let mut spent = 0usize;
     let mut spend = |n: usize, dir: &str| -> Result<()> {
         spent = spent.saturating_add(n);
         match budget {
             Some(b) if spent > b => Err(AppError::ListTooBig(dir.to_string())),
+            _ if spent > bounds.memory => Err(bounds.too_much(dir)),
             _ => Ok(()),
         }
     };

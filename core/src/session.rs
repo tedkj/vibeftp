@@ -40,6 +40,9 @@ pub struct Session {
     pub site: Site,
     password: String,
     known: Option<String>,
+    /// The SSH key file's text when the caller read it (`Session::open_keyed`): every dial of the
+    /// pool uses it; `None` reads the site's key file by its path at each dial.
+    key: Option<Arc<crate::protocol::sftp::KeyText>>,
     pub max: usize,
     /// Effective connection cap: lowered when the server refuses another connection, back to
     /// `max` once `CAP_COOLDOWN` has passed since (`capped_at`).
@@ -99,7 +102,19 @@ impl Session {
         password: String,
         known: Option<String>,
     ) -> Result<(Arc<Session>, String, Option<String>)> {
-        let (mut remote, cwd, fp) = Remote::connect(&site, &password, known.clone()).await?;
+        Self::open_keyed(host, id, site, password, known, None).await
+    }
+
+    /// `open` with the site's SSH key file's text as the caller read it (`Core::hand_key`).
+    pub async fn open_keyed(
+        host: Arc<dyn Host>,
+        id: String,
+        site: Site,
+        password: String,
+        known: Option<String>,
+        key: Option<Arc<crate::protocol::sftp::KeyText>>,
+    ) -> Result<(Arc<Session>, String, Option<String>)> {
+        let (mut remote, cwd, fp) = Remote::connect_keyed(&site, &password, known.clone(), key.as_deref()).await?;
         let shared = Shared::default();
         remote.share(&shared);
         let max = site.max_connections();
@@ -118,6 +133,7 @@ impl Session {
             site,
             password,
             known,
+            key,
             max,
             cap: AtomicUsize::new(max),
             capped_at: Mutex::new(None),
@@ -148,7 +164,7 @@ impl Session {
     async fn dial(&self) -> Result<Arc<Remote>> {
         self.check_open()?;
         let (mut remote, _, _) =
-            Remote::connect(&self.site.for_pool(), &self.password, self.known.clone()).await?;
+            Remote::connect_keyed(&self.site.for_pool(), &self.password, self.known.clone(), self.key.as_deref()).await?;
         remote.share(&self.shared);
         if self.closed.load(Ordering::Relaxed) {
             // Closed while dialing: don't leave the fresh connection dangling.

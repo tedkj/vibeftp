@@ -467,6 +467,9 @@ pub trait Engine {
     /// Logs in to `site` (the companion's copy: active mode switched off with --passive, the key
     /// file's path as the guard judged it): the folder the login starts in.
     fn connect(&self, site: &Site, deadline: Instant) -> Result<String, Fail>;
+    /// The site's SSH key file as this command line read it, by handle (`read_key`), for the next
+    /// `connect` of a site naming exactly `path`: the engine then never opens the file.
+    fn hand_key(&self, path: &str, key: vibeftp_core::protocol::sftp::KeyText);
     /// One folder's listing (the engine's bounds).
     fn list(&self, path: &str, deadline: Instant) -> Result<Vec<Entry>, Fail>;
     /// What is at `path`: None when nothing is.
@@ -619,7 +622,27 @@ impl RealEngine {
     }
 }
 
+/// The site's SSH key file, the very `Checked` the site's check judged (`open_site_keyed`: never a
+/// second judgement of its text, which would refuse the verbatim share form `\\?\UNC\..` of a key
+/// on a server with a drive letter mapped to it), read here by handle through the guard (no link,
+/// a regular file on a disk, not off the drive or server its text names) and handed to the engine
+/// whole (`Engine::hand_key`): the engine never opens that path, so a file swapped in after the
+/// check's look is never what it reads.
+fn read_key(key: &Checked) -> Result<vibeftp_core::protocol::sftp::KeyText, AppError> {
+    use vibeftp_core::protocol::sftp::{key_unreadable, KeyText, KEY_FILE_MAX};
+    let refused = || key_unreadable(std::io::Error::other("the key file is not a plain file the command line may read"));
+    let bytes = guard::read_capped(key, KEY_FILE_MAX).map_err(|e| match e {
+        guard::ReadRefusal::Io(e) => key_unreadable(e),
+        _ => refused(),
+    })?;
+    KeyText::from_bytes(bytes)
+}
+
 impl Engine for RealEngine {
+    fn hand_key(&self, path: &str, key: vibeftp_core::protocol::sftp::KeyText) {
+        self.core.hand_key(path, key);
+    }
+
     fn connect(&self, site: &Site, deadline: Instant) -> Result<String, Fail> {
         let r = self.bounded(deadline, vibeftp_core::ops::connect(&self.core, site.clone(), None))?;
         if let Ok(mut s) = self.session.lock() {
@@ -1380,8 +1403,14 @@ pub(crate) fn loopback_literal(host: &str) -> bool {
 /// The site, judged before anything is sent: opened to agents, a loopback host in a dev-hooks
 /// build, not in active mode (unless `passive`), its key file a plain local file judged by the
 /// guard, its pins readable. The companion's copy of it for the engine: passive when asked, the
-/// key file's path as the guard judged it (the engine opens exactly that).
+/// key file's path as the guard judged it (the real engine's connect reads exactly that, by
+/// handle, and hands the engine its text: `read_key`).
 pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &str, passive: bool) -> Result<Site, Failure> {
+    open_site_keyed(svc, saved, asked, command, passive).map(|(s, _)| s)
+}
+
+/// `open_site`, with the key file's `Checked` as judged (None: no key file), for `read_key`.
+pub(crate) fn open_site_keyed(svc: &Services, saved: &Saved, asked: &str, command: &str, passive: bool) -> Result<(Site, Option<Checked>), Failure> {
     let site = pick(&saved.sites, asked, command)?;
     let v = OsStr::new(asked);
     if site.agents() == "off" {
@@ -1391,6 +1420,7 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
         return Err(Failure::refused("A development build of the command line only contacts sites on this PC's loopback address, so nothing was sent.", dev_state_not_loopback()).with_value(v));
     }
     let mut s = site.clone();
+    let mut key = None;
     // An address written as one goes to the engine in its own form: a literal never reaches a
     // resolver as a name.
     if let Ok(ip) = s.host.parse::<std::net::IpAddr>() {
@@ -1406,8 +1436,9 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
         // A path read from a file: the path rule (a drive path, a mapped drive's included; a share
         // written as \\server\share only on a server this logon session has a drive letter mapped
         // to), then the file itself looked at as itself (no link, a regular file on a disk, not off
-        // the drive or server its text names); the engine then opens exactly the verbatim path
-        // judged.
+        // the drive or server its text names); the real engine's connect then reads exactly the
+        // verbatim path judged, by handle through the guard, and hands the engine the text
+        // (`read_key`): the engine never opens the path.
         let refused = || Failure::refused("The site's SSH key file is not a plain file on this PC or a mapped drive that the command line may hand to the engine, so nothing was sent.", "needs_window").with_detail("key_file").with_value(v);
         let c = guard::check_path(Path::new(&s.key_path), Path::new(""), &guard::NoPlaces).map_err(|_| refused())?;
         // Inside one of VibeFTP's own folders that is not on this PC: never opened.
@@ -1422,11 +1453,12 @@ pub(crate) fn open_site(svc: &Services, saved: &Saved, asked: &str, command: &st
         }
         guard::check_input(&c).map_err(|_| refused())?;
         s.key_path = c.as_path().to_str().ok_or_else(refused)?.to_string();
+        key = Some(c);
     }
     if s.protocol != Protocol::Ftp && matches!(saved.pins, Pins::Broken) {
         return Err(Failure::refused("VibeFTP's known_hosts.json is damaged or not in a form this VibeFTP reads; VibeFTP's window sets it aside and asks again, so nothing was sent.", "needs_window").with_detail("known_hosts_damaged").with_value(v));
     }
-    Ok(s)
+    Ok((s, key))
 }
 
 /// The dev-hooks build's words (its table declares them); a shipped build never fences to loopback
@@ -1637,12 +1669,19 @@ pub(crate) struct Open {
 /// nothing sent when the refusal came before the login.
 pub(crate) fn connect(svc: &Services, asked: &str, command: &str, passive: bool, deadline: Instant) -> Result<Open, Failure> {
     let saved = load(svc)?;
-    let site = open_site(svc, &saved, asked, command, passive)?;
+    let (site, key) = open_site_keyed(svc, &saved, asked, command, passive)?;
     let original = pick(&saved.sites, asked, command)?.clone();
     let cool = cooldown_folder(svc)?;
     let _login = login_lock(&cool, &original, asked)?;
     check_cooldown(svc, &cool, &original, asked)?;
     let engine = (svc.engine)(&svc.paths).ok_or_else(|| Failure::new("internal", INTERNAL))?;
+    // The key file read here, by handle from the very path judged, and handed to the engine.
+    if let Some(c) = &key {
+        match read_key(c) {
+            Ok(text) => engine.hand_key(&site.key_path, text),
+            Err(_) => return Err(Failure::refused("The site's SSH key file could not be read, so nothing was sent.", "needs_window").with_detail("key_file").with_value(OsStr::new(asked))),
+        }
+    }
     match engine.connect(&site, deadline) {
         Ok(start) => {
             // A login that worked clears the count of logins the server ended.

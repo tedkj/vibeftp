@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::error::{AppError, Result};
 use crate::types::{join_remote, millis, split_remote, Entry, Site};
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{load_secret_key, Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::Disconnect;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
@@ -138,18 +138,77 @@ fn timed_out(what: &str) -> AppError {
 /// encrypted", encrypted PKCS#8 a DER tag error; wrong: "cryptographic error", "Padding
 /// error", "incorrect MAC", "PKCS#5 decryption failed"), so an encrypted key file turns any
 /// load failure into one of two fixed errors the UI asks the passphrase on.
+/// The key file is read once per dial (`read_key_file`) and every try decodes that same text.
 pub fn load_key(path: &str, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey> {
+    load_key_text(&read_key_file(path)?, path, passphrase)
+}
+
+/// A key file's text, read once and zeroed when it goes. The window's dials read the site's key
+/// file by its path (`read_key_file`); the command line reads it itself, by handle through its
+/// guard, and hands the text over (`Core::hand_key`), so the engine never opens that path.
+pub struct KeyText(String);
+
+impl KeyText {
+    /// A key file's bytes as read (text, at most `KEY_FILE_MAX`, as russh reads a key file);
+    /// anything else is the key file error a failed read is (`key_unreadable`).
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<KeyText> {
+        if bytes.len() as u64 > KEY_FILE_MAX {
+            let mut b = bytes;
+            b.fill(0);
+            return Err(key_unreadable(std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is too large to be a key")));
+        }
+        String::from_utf8(bytes).map(KeyText).map_err(|e| {
+            let mut b = e.into_bytes();
+            b.fill(0);
+            key_unreadable(std::io::Error::new(std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+        })
+    }
+}
+
+/// A key file that could not be read, as the engine says it (`AppError::Key`).
+pub fn key_unreadable(e: std::io::Error) -> AppError {
+    AppError::Key(russh::keys::Error::IO(e))
+}
+
+impl Drop for KeyText {
+    fn drop(&mut self) {
+        // SAFETY: zero bytes are valid UTF-8; the string is dropped right after.
+        unsafe { self.0.as_bytes_mut() }.fill(0);
+    }
+}
+
+/// A key file is a few KB (a 16384-bit RSA key in PEM is about 13 KB): more is not a key.
+pub const KEY_FILE_MAX: u64 = 1 << 20;
+
+/// The key file at `path` read whole, by one open (as russh's `load_secret_key` reads it: text),
+/// at most `KEY_FILE_MAX` bytes.
+pub fn read_key_file(path: &str) -> Result<KeyText> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(key_unreadable)?;
+    // Sized from the file's length (at most the cap) so the buffer holding the key is never
+    // reallocated (a copy left behind unzeroed); one byte more tells a file that grew.
+    let len = f.metadata().map_err(key_unreadable)?.len().min(KEY_FILE_MAX + 1);
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    if let Err(e) = f.take(KEY_FILE_MAX + 1).read_to_end(&mut bytes) {
+        bytes.fill(0);
+        return Err(key_unreadable(e));
+    }
+    KeyText::from_bytes(bytes)
+}
+
+/// The key in `key` (read from `path`, named in the log only).
+fn load_key_text(key: &KeyText, path: &str, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey> {
     use russh::keys::Error as K;
-    match load_secret_key(path, passphrase) {
+    let text = key.0.as_str();
+    match decode_secret_key(text, passphrase) {
         Ok(k) => Ok(k),
         Err(e @ K::IO(_)) => Err(e.into()),
         Err(K::KeyIsEncrypted) if passphrase.is_none() => Err(AppError::Key(K::KeyIsEncrypted)),
         Err(e) => {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            if !key_is_encrypted(&text) {
+            if !key_is_encrypted(text) {
                 // A passphrase saved for a key that has none: PKCS#8 tries to decrypt with it.
                 return match passphrase {
-                    Some(_) => load_secret_key(path, None).map_err(|_| e.into()),
+                    Some(_) => decode_secret_key(text, None).map_err(|_| e.into()),
                     None => Err(e.into()),
                 };
             }
@@ -208,7 +267,8 @@ async fn list_on(sftp: &SftpSession, path: &str, bounds: &ListBounds) -> Result<
 }
 
 /// `list_on`, its names and paths together held to `budget` bytes when one is given (the command
-/// line's: an entry's path repeats its folder's); `None`: the window's, unchanged.
+/// line's: an entry's path repeats its folder's); `None`: the window's, held to the listing's own
+/// `memory` bound (far above any honest folder; the command line's budget is below it).
 async fn list_on_bounded(sftp: &SftpSession, path: &str, bounds: &ListBounds, budget: Option<usize>) -> Result<Vec<Entry>> {
     log::info!(target: "vibeftp", "SFTP ls {path}");
     let deadline = tokio::time::Instant::now() + bounds.deadline;
@@ -223,6 +283,9 @@ async fn list_on_bounded(sftp: &SftpSession, path: &str, bounds: &ListBounds, bu
         spent = spent.saturating_add(full.len() + 2 * name.len());
         if budget.is_some_and(|b| spent > b) {
             return Err(AppError::ListTooBig(dir.clone()));
+        }
+        if spent > bounds.memory {
+            return Err(bounds.too_much(&dir));
         }
         if is_special(&meta) {
             continue;
@@ -487,10 +550,13 @@ impl SftpConn {
     /// With `None` the connection is refused with `HostKeyUnknown` carrying the fingerprint
     /// seen, before auth. Returns the connection, the canonical start directory and the
     /// pin entry of the key seen (`"<algorithm> SHA256:…"`).
+    /// `key`: the site's key file's text as the caller read it (`KeyText`); `None` reads the file
+    /// at `site.key_path` (once).
     pub async fn connect(
         site: &Site,
         password: &str,
         expected: Option<String>,
+        key: Option<&KeyText>,
     ) -> Result<(Self, String, String)> {
         let (pinned_algo, expected) = match expected.as_deref().map(split_pin) {
             Some((algo, fp)) => (algo.map(str::to_string), Some(fp.to_string())),
@@ -591,7 +657,10 @@ impl SftpConn {
                 } else {
                     Some(password)
                 };
-                let key = load_key(&site.key_path, passphrase)?;
+                let key = match key {
+                    Some(k) => load_key_text(k, &site.key_path, passphrase)?,
+                    None => load_key(&site.key_path, passphrase)?,
+                };
                 let hash = handle.best_supported_rsa_hash().await?.flatten();
                 log::info!(target: "vibeftp", "SSH auth: public key {}", site.key_path);
                 handle

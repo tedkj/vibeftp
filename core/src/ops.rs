@@ -44,6 +44,9 @@ pub struct Core {
     /// of known_hosts.json (C1-F06-1). On for the window; the command line, which writes none of
     /// the window's files, switches it off (`keep_pins_as_they_are`).
     upgrade_pins: AtomicBool,
+    /// SSH key files' text by the path a site names, handed over by a caller that read the file
+    /// itself (`hand_key`: the command line, by handle through its guard). Empty for the window.
+    keys: Mutex<HashMap<String, Arc<crate::protocol::sftp::KeyText>>>,
 }
 
 /// (length, modified ms) of a local file.
@@ -149,7 +152,17 @@ impl Core {
             writing: Default::default(),
             live: Default::default(),
             upgrade_pins: AtomicBool::new(true),
+            keys: Default::default(),
         })
+    }
+
+    /// The SSH key file at `path`, read by the caller: a site naming exactly that path dials with
+    /// this text and the engine never opens the file (the command line reads it by handle through
+    /// its guard, so a file swapped in after its look is never what the engine reads). Held until
+    /// the next `connect` of such a site takes it; then only that session holds it, zeroed when
+    /// the session ends. The window never calls it: its dials read the key file by its path.
+    pub fn hand_key(&self, path: &str, key: crate::protocol::sftp::KeyText) {
+        self.keys.lock().unwrap().insert(path.to_string(), Arc::new(key));
     }
 
     /// The command line's engine: `connect` never rewrites a pin (an old SSH pin stays in its old
@@ -452,7 +465,13 @@ pub async fn connect(
     // An unknown or changed SSH host key (FTPS certificate) comes back as an error carrying
     // the fingerprint; the UI confirms it and calls `trust_host_key` (`trust_certificate`),
     // then retries. A failed login's secret stays masked a minute, while its error is shown.
-    let (session, cwd, fingerprint) = match Session::open(state.host.clone(), id.clone(), site.clone(), password, known.clone()).await {
+    let key = match site.protocol {
+        // Taken out of the map: from here on only the session holds it (for its pool's dials), and
+        // it is zeroed when the session goes.
+        Protocol::Sftp if !site.key_path.is_empty() => state.keys.lock().unwrap().remove(&site.key_path),
+        _ => None,
+    };
+    let (session, cwd, fingerprint) = match Session::open_keyed(state.host.clone(), id.clone(), site.clone(), password, known.clone(), key).await {
         Ok(x) => x,
         Err(e) => {
             crate::logger::linger(&id, Duration::from_secs(60));
@@ -487,7 +506,7 @@ pub async fn connect(
 pub async fn disconnect(state: &Core, session: String) -> Result<Vec<EditChanged>> {
     let s = state.sessions.lock().unwrap().remove(&session);
     // Cancel this session's transfers and release any parked conflict prompts.
-    {
+    let running = {
         let transfers = state.transfers.lock().unwrap();
         let mut ids = Vec::new();
         for (id, (sess, flag)) in transfers.iter() {
@@ -498,7 +517,8 @@ pub async fn disconnect(state: &Core, session: String) -> Result<Vec<EditChanged
         }
         let mut conflicts = state.conflicts.lock().unwrap();
         conflicts.retain(|k, _| !ids.iter().any(|id| k.starts_with(&format!("{id}-c"))));
-    }
+        !ids.is_empty()
+    };
     // Stop file watchers that belong to this session (guards dropped before any await), then
     // let go of the copies whose bytes the server has.
     let kept = {
@@ -518,9 +538,32 @@ pub async fn disconnect(state: &Core, session: String) -> Result<Vec<EditChanged
     if let Some(s) = s {
         s.close().await;
     }
-    // The session's secret is no longer masked for (it is gone from memory too).
-    crate::logger::forget(&session);
+    // The session's secret stays masked a minute more, then goes (zeroed), as a failed login's
+    // does: replies can still arrive after this point (the QUIT `close` sent and stopped waiting
+    // for after 2 s, a listing or a pool dial in flight, an error formatted later), and a server
+    // that echoes the password in one would put it in the log unmasked. A transfer it just
+    // cancelled may take longer still (an FTP file reads the server's reply to its cancel, 426):
+    // then the secret is kept until the last of them ended and goes a minute after that
+    // (`transfer_ended`).
+    if !running {
+        crate::logger::linger(&session, Duration::from_secs(60));
+    }
     Ok(kept)
+}
+
+/// Transfer `id` is over: it leaves the table. When it was the last one of a session that was
+/// disconnected meanwhile, that session's secrets go a minute later (`disconnect` kept them for
+/// the cancelled transfer's last replies and its error).
+fn transfer_ended(state: &Core, id: &str) {
+    let mut transfers = state.transfers.lock().unwrap();
+    let Some((session, _)) = transfers.remove(id) else { return };
+    if session.is_empty() || transfers.values().any(|(s, _)| *s == session) {
+        return;
+    }
+    drop(transfers);
+    if !state.sessions.lock().unwrap().contains_key(&session) {
+        crate::logger::linger(&session, Duration::from_secs(60));
+    }
 }
 
 /// Delete edit copies (of one session, or all) whose bytes are on the server; return the rest.
@@ -1892,7 +1935,7 @@ pub async fn transfer(
         Ok(s) => s,
         Err(e) => {
             // Drop a pre-set cancel flag that would otherwise sit there forever.
-            state.transfers.lock().unwrap().remove(&id);
+            transfer_ended(state, &id);
             return Err(e);
         }
     };
@@ -2023,7 +2066,7 @@ pub async fn transfer(
         // Watching stopped while this save was queued: the copy has done its job.
         discard_copy(state, &session, &src);
     }
-    state.transfers.lock().unwrap().remove(&id);
+    transfer_ended(state, &id);
     // What was left out, with why, also when the transfer ended in an error (the user needs
     // to know what an aborted tree had already given up on); a cancel says enough itself.
     let skipped = ctx.skipped.lock().unwrap().clone();
@@ -2216,7 +2259,7 @@ async fn edit_open_run(
     let part = part_of(local);
     let ctx = make_ctx(state, session, id, "download", Policy::Overwrite);
     let r = edit_download(sess, path, &part, &ctx).await;
-    state.transfers.lock().unwrap().remove(id);
+    transfer_ended(state, id);
     let r = match r {
         Ok(server) => crate::protocol::swap_in(&part, local, name).await.map(|()| server),
         Err(e) => Err(e),
