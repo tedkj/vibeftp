@@ -30,7 +30,11 @@
 //! `--out` run file's folder, opened with attribute access for a moment to key it (and held for
 //! the run's life by an elevated copy, `Taken`). Every read of a file here shares reading, writing
 //! and deleting, and every whole-file save is a rename by handle with POSIX semantics where the
-//! file system has them, so a companion reading a run file never makes another's save fail.
+//! file system has them, so a companion reading a run file never makes another's save fail. FAT
+//! and exFAT (a portable copy's data folder on a stick, a `--out` file there; measured on FAT32)
+//! have no POSIX rename: a save that meets a reader holding the old file waits it out within the
+//! replace's budget, a read-only file of the machinery's own there has its mark cleared by handle
+//! (NTFS's ignore-read-only flag), and attributes come without the tag query FAT does not answer.
 //!
 //! What it does: run ids (`YYYYMMDD-HHMMSS-xxxx`), run files in the app's runs folder
 //! (`<local_data>\runs\<id>.json`, or a file the caller named), `start <command> [args]` as the
@@ -1130,16 +1134,38 @@ fn nt_open(folder: &cli_guard::Held, name: &str, access: u32, share: u32, dispos
     Ok(unsafe { std::fs::File::from_raw_handle(h as _) })
 }
 
-/// An open file's attributes and reparse tag (0 for none).
+/// An open file's attributes and reparse tag (0 for none). A file system that does not answer the
+/// tag query (FAT32 and exFAT answer error 87, measured on a FAT32 stick; some servers 1 or 50)
+/// gives the attributes from FileBasicInfo, tag 0: such a volume holds no reparse point. A reparse
+/// bit there all the same (a failing NTFS disk answering 87) is the surrogate bit alone: a link of
+/// no known kind, never a plain file or folder. Any other failure stays a failure.
 fn attr_tag(f: &std::fs::File) -> std::io::Result<(u32, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx};
+    let h = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
     let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
     // SAFETY: an open handle and a plain struct of the size given.
-    if unsafe { GetFileInformationByHandleEx(f.as_raw_handle() as _, FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } == 0 {
+    if unsafe { GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0 {
+        return Ok((info.FileAttributes, if info.FileAttributes & ATTR_REPARSE != 0 { info.ReparseTag } else { 0 }));
+    }
+    // The tag query's own error, read right after it.
+    attr_untagged(h, std::io::Error::last_os_error())
+}
+
+/// `attr_tag` once the tag query failed with `e`: from FileBasicInfo for the answers of a file
+/// system without the query (1, 50, 87); `e` itself for any other.
+fn attr_untagged(h: windows_sys::Win32::Foundation::HANDLE, e: std::io::Error) -> std::io::Result<(u32, u32)> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx};
+    if !matches!(e.raw_os_error(), Some(1 | 50 | 87)) {
+        return Err(e);
+    }
+    // SAFETY: plain data, filled by the call.
+    let mut b: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a plain struct of the size given.
+    if unsafe { GetFileInformationByHandleEx(h, FileBasicInfo, (&mut b as *mut FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((info.FileAttributes, if info.FileAttributes & ATTR_REPARSE != 0 { info.ReparseTag } else { 0 }))
+    Ok((b.FileAttributes, if b.FileAttributes & ATTR_REPARSE != 0 { SURROGATE } else { 0 }))
 }
 
 /// An open file (opened with DELETE access) marked deleted: gone when its last handle closes.
@@ -1200,6 +1226,53 @@ fn clear_leftover(h: &cli_guard::Held, name: &str) -> std::io::Result<()> {
         }
     }
     dispose(&f)
+}
+
+/// The read-only mark of the machinery's own file `name` in the held folder cleared by its handle
+/// (opened as itself, attributes only, shared every way), when it is a plain file with one name
+/// and that mark: for a replace where the file system has no FILE_RENAME_IGNORE_READONLY_ATTRIBUTE
+/// (`rename_open_with` on FAT and exFAT). The attributes it had (to put back if the replace still
+/// fails: `put_read_only_back`) when it was cleared; a folder, a link, a file with another name
+/// or anything that cannot be asked is left as it is (None).
+fn clear_read_only(h: &cli_guard::Held, name: &str) -> Option<u32> {
+    let (a, _) = plain_attributes(h, name).filter(|(a, _)| a & ATTR_READONLY != 0)?;
+    // FILE_ATTRIBUTE_NORMAL (0x80) when nothing else is set.
+    let rest = a & !ATTR_READONLY;
+    set_attributes(h, name, if rest == 0 { 0x80 } else { rest }).then_some(a)
+}
+
+/// The read-only mark `clear_read_only` took from `name` put back (`a`: the attributes it had),
+/// when it is still a plain file with one name and no mark (the file left as it was found).
+fn put_read_only_back(h: &cli_guard::Held, name: &str, a: u32) {
+    if plain_attributes(h, name).is_some_and(|(now, _)| now & ATTR_READONLY == 0) {
+        set_attributes(h, name, a);
+    }
+}
+
+/// A plain file's attributes and link count in the held folder (opened as itself, attributes
+/// only, shared every way): None for a folder, a link, a file with another name, or no answer.
+fn plain_attributes(h: &cli_guard::Held, name: &str) -> Option<(u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let f = nt_open(h, name, READ_ATTRIBUTES, 7, NT_OPEN, NT_NON_DIRECTORY).ok()?;
+    // SAFETY: a zeroed plain struct the call fills; an open handle.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE, &mut info) } == 0 {
+        return None;
+    }
+    let a = info.dwFileAttributes;
+    (a & (ATTR_DIRECTORY | ATTR_REPARSE) == 0 && info.nNumberOfLinks == 1).then_some((a, info.nNumberOfLinks))
+}
+
+/// `name`'s attributes in the held folder set to `a` through a handle on it as itself (times
+/// left as they are); whether that was done.
+fn set_attributes(h: &cli_guard::Held, name: &str, a: u32) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, SetFileInformationByHandle};
+    let Ok(f) = nt_open(h, name, READ_ATTRIBUTES | WRITE_ATTRIBUTES, 7, NT_OPEN, NT_NON_DIRECTORY) else { return false };
+    let basic = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: a };
+    // SAFETY: the open handle (FILE_WRITE_ATTRIBUTES) and the struct of the size given (0: FileBasicInfo).
+    unsafe { SetFileInformationByHandle(f.as_raw_handle() as _, 0, (&basic as *const FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32) != 0 }
 }
 
 /// Whether someone holds the lock file `name` in the held folder (`Folder::hold`): an open for
@@ -2393,19 +2466,63 @@ fn rename_open_with(f: &std::fs::File, root: Option<&cli_guard::Held>, name: &[u
             std::fs::symlink_metadata(PathBuf::from(OsString::from_wide(&v))).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink() || m.file_attributes() & ATTR_REPARSE != 0)
         }
     };
+    // The plain replace over a read-only file or a folder: NTFS answers access denied, FAT32 (no
+    // POSIX rename there: the extended class answers 87) a name collision, both measured; read as
+    // NTFS's answer (a replace that was asked for is never "the name is taken").
+    let plain = || attempt(FileRenameInformation, 1).map_err(|e| if matches!(e.raw_os_error(), Some(80 | 183)) { std::io::Error::from_raw_os_error(ACCESS_DENIED) } else { e });
     let (mut pause, mut slept) = (2u64, 0u64);
-    loop {
-        let r = attempt(FileRenameInformationEx, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS | extra).or_else(|e| if e.raw_os_error() == Some(NOT_SAME_DEVICE) { Err(e) } else { attempt(FileRenameInformation, 1) });
+    // Where the file system has no extended class (FAT, exFAT: no POSIX rename, so no
+    // FILE_RENAME_IGNORE_READONLY_ATTRIBUTE either), a read-only file of the machinery's own at the
+    // name, with one name, has its mark cleared by its handle once (`clear_read_only`), as the
+    // flag would have let NTFS replace it.
+    // A name that is no valid UTF-16 text (a lone surrogate) is never cleared: a lossy spelling
+    // (U+FFFD) could name a sibling. The mark is put back when the replace still fails.
+    let mut tried = false;
+    let mut cleared: Option<(String, u32)> = None;
+    let r = loop {
+        let mut classic = false;
+        let posix = || {
+            attempt(FileRenameInformationEx, FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS | extra)
+        };
+        let r = posix().or_else(|e| match e.raw_os_error() {
+            Some(NOT_SAME_DEVICE) => Err(e),
+            c => {
+                classic = matches!(c, Some(1 | 50 | 87 | 124));
+                plain()
+            }
+        });
+        if let (Err(e), Some(h)) = (&r, held)
+            && e.raw_os_error() == Some(ACCESS_DENIED)
+            && classic
+            && extra & RENAME_IGNORE_READONLY != 0
+            && !tried
+        {
+            tried = true;
+            if let Ok(n) = String::from_utf16(name)
+                && let Some(a) = clear_read_only(h, &n)
+            {
+                cleared = Some((n, a));
+                continue;
+            }
+        }
         match r {
             Err(e) if matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) && slept < budget && !in_the_way() => {
                 std::thread::sleep(Duration::from_millis(pause));
                 slept += pause;
                 pause = (pause * 2).min(100);
-                frozen_out()?;
+                if let Err(e) = frozen_out() {
+                    break Err(e);
+                }
             }
-            r => return r,
+            r => break r,
         }
+    };
+    if r.is_err()
+        && let (Some((n, a)), Some(h)) = (&cleared, held)
+    {
+        put_read_only_back(h, n, *a);
     }
+    r
 }
 
 /// Whether an error says the name was taken (ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS).

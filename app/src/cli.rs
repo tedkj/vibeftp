@@ -629,22 +629,25 @@ impl RealEngine {
 /// whole (`Engine::hand_key`): the engine never opens that path, so a file swapped in after the
 /// check's look is never what it reads.
 fn read_key(key: &Checked) -> Result<vibeftp_core::protocol::sftp::KeyText, AppError> {
-    read_key_with(key, &guard::read_capped)
+    // The bytes as read are zeroed when let go (`Wiped`); the one copy handed on is the engine's
+    // `KeyText`, which zeroes its own on every path.
+    read_key_with(key, &guard::read_capped_wiped)
 }
 
-/// The guard's capped read of a judged file (`guard::read_capped`'s shape).
-type ReadCapped<'a> = dyn Fn(&Checked, u64) -> Result<Vec<u8>, guard::ReadRefusal> + 'a;
+/// The guard's capped read of a judged file (`guard::read_capped_wiped`'s shape; any buffer of
+/// bytes, so the tests can stand in with a plain one).
+type ReadCapped<'a, B> = dyn Fn(&Checked, u64) -> Result<B, guard::ReadRefusal> + 'a;
 
 /// `read_key` with the guard's capped read handed in (the tests stand in for the open of a file
 /// on a server).
-fn read_key_with(key: &Checked, read: &ReadCapped<'_>) -> Result<vibeftp_core::protocol::sftp::KeyText, AppError> {
+fn read_key_with<B: std::ops::Deref<Target = [u8]>>(key: &Checked, read: &ReadCapped<'_, B>) -> Result<vibeftp_core::protocol::sftp::KeyText, AppError> {
     use vibeftp_core::protocol::sftp::{key_unreadable, KeyText, KEY_FILE_MAX};
     let refused = || key_unreadable(std::io::Error::other("the key file is not a plain file the command line may read"));
     let bytes = read(key, KEY_FILE_MAX).map_err(|e| match e {
         guard::ReadRefusal::Io(e) => key_unreadable(e),
         _ => refused(),
     })?;
-    KeyText::from_bytes(bytes)
+    KeyText::from_bytes(bytes.to_vec())
 }
 
 impl Engine for RealEngine {

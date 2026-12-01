@@ -260,7 +260,10 @@ fn info(h: HANDLE) -> std::io::Result<Info> {
     // SAFETY: plain data, filled by the calls; an open handle.
     unsafe {
         let mut t: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed();
-        if GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) == 0 {
+        let tagged = GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) != 0;
+        // FAT32 and exFAT (measured on a stick: error 87), and some servers (1 or 50), do not answer
+        // the tag query: the attributes come from FileBasicInfo below, as the guard takes them.
+        if !tagged && !matches!(std::io::Error::last_os_error().raw_os_error(), Some(1 | 50 | 87)) {
             return Err(std::io::Error::last_os_error());
         }
         let mut s: FILE_STANDARD_INFO = std::mem::zeroed();
@@ -269,6 +272,14 @@ fn info(h: HANDLE) -> std::io::Result<Info> {
         }
         let mut b: windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO = std::mem::zeroed();
         let basic = GetFileInformationByHandleEx(h, windows_sys::Win32::Storage::FileSystem::FileBasicInfo, (&mut b as *mut windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO).cast(), size_of::<windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO>() as u32) != 0;
+        if !tagged {
+            if !basic {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Such a volume holds no reparse point: a reparse bit there all the same is a link of
+            // no known kind (the surrogate bit alone), never a plain file or folder.
+            t = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: b.FileAttributes, ReparseTag: if b.FileAttributes & A_REPARSE != 0 { 0x2000_0000 } else { 0 } };
+        }
         // FILETIME ticks (100 ns since 1601) to ms since 1970.
         let written = (basic && b.LastWriteTime > 116_444_736_000_000_000).then(|| ((b.LastWriteTime - 116_444_736_000_000_000) / 10_000) as u64);
         Ok(Info {
