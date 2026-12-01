@@ -393,6 +393,9 @@ impl App {
         let me = Rc::downgrade(self);
         let samples = Timer::default();
         samples.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+            // A disconnected session's password, kept a minute for late replies, goes once its
+            // minute is over even while nothing is logged.
+            vibeftp_core::logger::expire();
             if let Some(a) = me.upgrade() {
                 a.sample();
             }

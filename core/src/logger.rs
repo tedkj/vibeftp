@@ -67,8 +67,23 @@ pub fn hide(owner: &str, secret: &str) {
     }
     let mut s = secrets();
     s.push(Secret { owner: owner.to_string(), forms: forms.into_iter().map(Wiped).collect(), token: n < SECRET_TOKEN_BELOW, until: None });
-    let over = s.len().saturating_sub(SECRETS_KEPT);
-    s.drain(..over);
+    keep_cap(&mut s);
+}
+
+/// Past `SECRETS_KEPT`, the oldest LINGERING secrets go first (a session already ended, kept only
+/// for late replies), a live session's only when none lingers.
+fn keep_cap(s: &mut Vec<Secret>) {
+    while s.len() > SECRETS_KEPT {
+        let i = s.iter().position(|x| x.until.is_some()).unwrap_or(0);
+        s.remove(i);
+    }
+}
+
+/// Lingering secrets whose minute is over go now (zeroed), not only at the next log line or error
+/// text: the window asks every second (its sampling tick), so an idle window does not keep a
+/// disconnected session's password past its minute.
+pub fn expire() {
+    drop(secrets());
 }
 
 /// Session `owner` ended: its secrets go (zeroed).

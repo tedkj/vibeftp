@@ -254,15 +254,17 @@ pub struct ListBounds {
 }
 
 /// 250,000 rows (Pure-FTPd's default cut is 10,000; a camera dump folder can hold 100,000),
-/// 64 MiB, 16 KiB a row (a name is at most 255 UTF-16 units), five minutes, and 128 MiB to hold
-/// (kind to a small PC; a camera dump of 100,000 photos with 30-character names takes about
-/// 25 MiB on FTP, each row counted with its line twice, its name and its path).
+/// 64 MiB, 16 KiB a row (a name is at most 255 UTF-16 units), five minutes, and 320 MiB to hold.
+/// The memory bound never meets a folder the row bound allows: 250,000 rows of 255-character
+/// names in the server's root, each FTP row counted with its line twice (a 100-byte fact list, a
+/// space and the name: 356 bytes), its path (256) and its name (255), take 1,223 bytes a row,
+/// 305,750,000 bytes in all (292 MiB; SFTP counts 766 a row, 192 MiB), rounded up to 320 MiB.
 pub const LIST_BOUNDS: ListBounds = ListBounds {
     entries: 250_000,
     bytes: 64 << 20,
     line: 16 * 1024,
     deadline: std::time::Duration::from_secs(300),
-    memory: 128 << 20,
+    memory: 320 << 20,
 };
 
 /// `64 MB`, `16 KB`, `300 bytes`.

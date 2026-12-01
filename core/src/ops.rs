@@ -542,9 +542,10 @@ pub async fn disconnect(state: &Core, session: String) -> Result<Vec<EditChanged
     // does: replies can still arrive after this point (the QUIT `close` sent and stopped waiting
     // for after 2 s, a listing or a pool dial in flight, an error formatted later), and a server
     // that echoes the password in one would put it in the log unmasked. A transfer it just
-    // cancelled may take longer still (an FTP file reads the server's reply to its cancel, 426):
-    // then the secret is kept until the last of them ended and goes a minute after that
-    // (`transfer_ended`).
+    // cancelled may take longer still (a cancelled FTP upload resets its data link and reads the
+    // server's reply, 426 or 451, `abort_data`; a cancelled download drops its link unread, and
+    // its error is formatted later): then the secret is kept until the last of them ended and
+    // goes a minute after that (`transfer_ended`).
     if !running {
         crate::logger::linger(&session, Duration::from_secs(60));
     }
