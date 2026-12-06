@@ -15,10 +15,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.53.3", features = ["full"] }
 thiserror = "2.0.21"
-russh = "0.64.1"
+russh = "0.66.1"
 russh-sftp = "3.0.1"
 keyring = { version = "4.2.0", features = ["windows-native-keyring-store", "apple-native-keyring-store", "zbus-secret-service-keyring-store"] }
-suppaftp = { version = "12.2.1", features = ["rustls-aws-lc-rs"] }
+suppaftp = { version = "13.1.0", features = ["rustls-aws-lc-rs"] }
+# suppaftp's MDTM answers in a jiff date; the same jiff, to read it as UTC.
+jiff = { version = "1", default-features = false, features = ["std"] }
 webpki-roots = "1.0.9"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 log = { version = "0.4", features = ["std"] }

@@ -1298,7 +1298,8 @@ fn stat_in(i: &mut Inner, full: &str, any_case: bool) -> Result<Option<Entry>> {
 /// for the next command to misread, so it must surface.
 fn mdtm_of(i: &mut Inner, name: &str) -> Result<u64> {
     match i.ftp.mdtm(name) {
-        Ok(t) => Ok(t.and_utc().timestamp_millis().max(0) as u64),
+        // MDTM answers in UTC. A date the calendar cannot place is "unknown date" too.
+        Ok(t) => Ok(t.to_zoned_datetime(jiff::tz::TimeZone::UTC).map_or(0, |z| z.timestamp().as_millisecond().max(0) as u64)),
         Err(e) => {
             let e = AppError::Ftp(e);
             if e.is_connection_error() { Err(e) } else { Ok(0) }

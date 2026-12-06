@@ -113,7 +113,7 @@ embed-resource = "3.0.12"
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
 # tests/writer_live.rs runs its own loopback SFTP server on the server side of the crates the
 # engine already uses (no other crate; never in a release build).
-russh = "0.64.1"
+russh = "0.66.1"
 russh-sftp = "3.0.1"
 # Only the tests use it, to write the snapshot PNGs.
 png = "0.18"
