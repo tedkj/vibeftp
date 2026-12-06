@@ -7,7 +7,6 @@ packages) no longer see it: a RustSec advisory for it would not be reported for 
 
 | Crate | Tracks upstream | Why it is here |
 |---|---|---|
-| `i-slint-core` | 1.18.1 (crates.io), two hunks | the text repaint fix (below) |
 | `russh-sftp` | 3.0.1 (crates.io), two accessors | bounded folder listings; the command line's safe write (below) |
 
 - **Every family supply audit and every dependency bump:** look each name up in the RustSec
@@ -27,30 +26,12 @@ packages) no longer see it: a RustSec advisory for it would not be reported for 
   of each file against the `.crate` (`~/.cargo/registry/cache/.../<name>-<version>.crate`, a
   `.tar.gz`) differs only in the files the patches name.
 
-# vendor/i-slint-core-1.18.1
+# i-slint-core: no longer vendored
 
-Slint's `i-slint-core` 1.18.1, unchanged except for one bug fix, used through `[patch.crates-io]`
-in Cargo.toml. Remove it (and the patch entry) once Slint ships the fix upstream.
-
-## The bug
-
-A Text that is not drawn for two frames can lose its repaints for good. The software renderer
-shapes text through a per-item text layout cache whose entries carry their own dependency
-tracker; the item's partial-rendering tracker depends on the text only *through* that entry.
-When the cache sweeps (after more than 1024 misses, which a window with changing rows reaches
-within seconds), it drops the entries not used in the last two frames, trackers included, and
-nothing tells the item. From then on its text changes mark nothing dirty: the status line stays
-on "round 4" while the property says "round 75" (seen live in VibeTrace, 2026-10-19; VibeFTP runs the same renderer and fails app/tests/repaint.rs without it).
-
-## The fix (two hunks, marked "VibeWare patch")
-
-- `properties.rs`: `PropertyTracker::mark_dependents_dirty()`, crate-private.
-- `item_rendering.rs`: `ItemCache::retain` and `ItemCache::release` mark the dependents of every
-  tracker they drop dirty, so the item is drawn once more and registers on a fresh entry.
-
-A headless test (the real software renderer with a reused buffer) reproduces it and fails without
-the patch. Upstream (slint-ui/slint master, checked 2026-10-19) still has the bug; the issue is not
-filed yet.
+Until Slint 1.19 a patched `i-slint-core` 1.18.1 lived here: a Text that was not drawn for two
+frames could lose its repaints for good after a text layout cache sweep (seen live in VibeTrace,
+2026-10-19). Slint 1.19.1 passes `app/tests/repaint.rs` as published, so the copy and its patch
+entry were removed with the bump (2026-12-06). The test stays as the guard.
 
 # vendor/russh-sftp-3.0.1
 

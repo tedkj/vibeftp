@@ -35,7 +35,7 @@ dev-keychain = ["dep:keyring-core"]
 # Windows' own rating of a file type before a remote file goes to its default app
 # (AssocIsDangerous, review SNA2).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell"] }
 
 [dev-dependencies]
 # A keychain in memory for the tests (never the real Credential Manager).

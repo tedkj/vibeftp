@@ -41,7 +41,7 @@ dev-hooks = ["vibeftp-core/dev-keychain"]
 vibeftp-core = { path = "../core" }
 # Pinned exactly: the testing crate below must match it, and the UI is tuned to this renderer.
 # unstable-winit-030: the window-event hook for files dropped from Explorer.
-slint = { version = "=1.18.1", default-features = false, features = [
+slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit",
@@ -71,7 +71,7 @@ base64 = "0.23"
 # the exe's file identity for an update under the running app).
 # minisign-verify above also checks the release list's signature, with the updater's key.
 # Gdi and Dwm: the window fitted into its monitor's work area at start.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -105,12 +105,12 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-slint-build = "=1.18.1"
+slint-build = "=1.19.1"
 # Icon, version info and manifest in the exe.
 embed-resource = "3.0.12"
 
 [dev-dependencies]
-i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 # tests/writer_live.rs runs its own loopback SFTP server on the server side of the crates the
 # engine already uses (no other crate; never in a release build).
 russh = "0.66.1"
@@ -121,4 +121,4 @@ png = "0.18"
 vibeftp-release = { path = "../tools/release" }
 # tests/pe.rs starts the exe and check.ps1 in a job object that ends them with the test.
 # tests/updater.rs sets the error mode so a non-program fails without a dialog.
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_JobObjects","Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Diagnostics_Debug", "Win32_System_JobObjects","Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }

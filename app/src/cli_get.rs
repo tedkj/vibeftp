@@ -342,7 +342,7 @@ fn rename_by(h: HANDLE, root: HANDLE, name: &[u16], replace: bool) -> std::io::R
 /// handle closes. Only a part this command line made and proved by its id is ever deleted.
 fn delete_by(h: HANDLE) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the open handle and the struct of the size given (4: FileDispositionInfo).
     if unsafe { SetFileInformationByHandle(h, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
         return Err(std::io::Error::last_os_error());

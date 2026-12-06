@@ -16,7 +16,7 @@ when idle.
 | `core/` | The engine: FTP, FTPS and SFTP, connection pools, transfers, edit copies, sites and pins. No interface. |
 | `app/` | The Windows app: the Slint interface (`ui/`, the VibeWare design system in `ui/vibeware/`), the updater and the installer (`installer/`). |
 | `tools/release/` | The release tool: makes the release key and signs each installer and its update manifest. Never shipped. |
-| `vendor/` | Two crates with one small patch each: Slint's `i-slint-core` 1.18.1 (a repaint fix) and `russh-sftp` 3.0.1 (one accessor). `vendor/README.md` says what changed and why. |
+| `vendor/` | One crate with a small patch: `russh-sftp` 3.0.1 (two accessors). `vendor/README.md` says what changed and why. |
 
 ## What it connects to
 

@@ -1172,7 +1172,7 @@ fn attr_untagged(h: windows_sys::Win32::Foundation::HANDLE, e: std::io::Error) -
 fn dispose(f: &std::fs::File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the open handle (DELETE) and the struct of the size given (4: FileDispositionInfo).
     if unsafe { SetFileInformationByHandle(f.as_raw_handle() as _, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
         return Err(std::io::Error::last_os_error());
