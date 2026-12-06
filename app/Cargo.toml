@@ -57,7 +57,7 @@ chrono = "0.4"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rfd = "0.16"
+rfd = "0.18"
 # The updater: HTTPS on rustls with the system's roots, minisign verification of the installer.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
@@ -65,7 +65,7 @@ minisign-verify = "0.3"
 # The trusted comment's own signature, checked before the bar offers a version (minisign-verify
 # only checks it together with the download).
 ed25519-dalek = "3.0"
-base64 = "0.22"
+base64 = "0.23"
 # The shell calls (open, reveal), collation, folder lookups and the clipboard; About's install
 # check (WinHTTP for the release list, WinVerifyTrust and the signer's name, BCrypt's SHA-256,
 # the exe's file identity for an update under the running app).
