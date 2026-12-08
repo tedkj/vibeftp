@@ -1355,14 +1355,25 @@ fn handle_key(f: &std::fs::File) -> std::io::Result<Vec<u8>> {
     Ok(key)
 }
 
+/// Whether a key from `handle_key` can tell one file from another: not when its file id (the part
+/// after the volume's serial) is all zeros, which some servers report for every file, so every
+/// file there would look like every other.
+fn usable_key(key: &[u8]) -> bool {
+    key.get(8..).is_some_and(|id| id.iter().any(|&b| b != 0))
+}
+
 /// The file at `path` deleted only when it is still the very file `key` names (`handle_key`):
 /// opened as itself (a link at the name is never followed), its identity asked on that same
 /// handle, and marked deleted through it. Whatever else is at the name now, or nothing, is left as
-/// it is; so is a file someone holds open without sharing deletion.
+/// it is; so is a file someone holds open without sharing deletion, and any file when either key
+/// cannot tell files apart (`usable_key`).
 fn delete_if_same(path: &Path, key: &[u8]) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
+    if !usable_key(key) {
+        return false;
+    }
     let Ok(f) = std::fs::OpenOptions::new().access_mode(DELETE | READ_ATTRIBUTES).share_mode(7).custom_flags(OPEN_REPARSE_POINT).open(path) else { return false };
-    handle_key(&f).is_ok_and(|k| k == key) && dispose(&f).is_ok()
+    handle_key(&f).is_ok_and(|k| usable_key(&k) && k == key) && dispose(&f).is_ok()
 }
 
 /// A run file's place as a key: its folder's identity and its name as the folder spells it (the
@@ -2883,8 +2894,9 @@ pub fn start<H: Host>(cfg: &Config, host: &H, d: Detach) -> Result<Started, H::E
     };
     // The identity of the file this call put at the place, taken from its own handle: a clean-up
     // below deletes that file only, never whatever else is at the name by then. Its handle is not
-    // kept, so the copy opens the file as it always has.
-    let mine = handle_key(second.as_ref().unwrap_or(&f)).ok();
+    // kept, so the copy opens the file as it always has. An id that cannot tell files apart is
+    // not kept: the file is then left at the place.
+    let mine = handle_key(second.as_ref().unwrap_or(&f)).ok().filter(|k| usable_key(k));
     drop(second);
     drop(f);
     let_go(&booked, None);
