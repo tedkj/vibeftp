@@ -2,8 +2,9 @@
 //! SHA-256. Both block (they read the whole file): call them from the check's worker only.
 //!
 //! The signature is `WinVerifyTrust` with the generic Authenticode policy, no UI, no revocation
-//! check and URL retrieval from the cache only, so it never goes online (the updater's own check,
-//! `update_signature`, may fetch the chain: X15RFTP-7); the signer's name is
+//! check and URL retrieval from the cache only, so it fetches nothing itself (Windows' own
+//! automatic root-certificate update is not switched off and may contact Windows Update; the
+//! updater's own check, `update_signature`, may fetch the chain: X15RFTP-7); the signer's name is
 //! read from the verified chain (VibeBoot's `autostart/signer.rs`, cut down: the app's own files
 //! carry their signature, so no catalog lookup). The hash is BCrypt's SHA-256, no crate.
 //! The flags are set in `verify_settings`, which a unit test reads; tests/pe.rs pins by this file's
@@ -217,8 +218,8 @@ fn verify(path: &Path, fetch_chain: bool) -> Sig {
 }
 
 /// The verify's settings for `info`'s file, all made before WinVerifyTrust sees them (review
-/// RRAB-2): no UI, no revocation check, and URLs from the cache only, so it never goes online,
-/// unless `fetch_chain` (the updater's, X15RFTP-7) lets Windows fetch what the chain needs. Pure,
+/// RRAB-2): no UI, no revocation check, and URLs from the cache only, so it fetches nothing itself
+/// (Windows' automatic root-certificate update aside), unless `fetch_chain` (the updater's, X15RFTP-7) lets Windows fetch what the chain needs. Pure,
 /// so a unit test reads them; tests/pe.rs pins that `verify` hands this straight to the call.
 fn verify_settings(info: &mut windows_sys::Win32::Security::WinTrust::WINTRUST_FILE_INFO, fetch_chain: bool) -> windows_sys::Win32::Security::WinTrust::WINTRUST_DATA {
     use windows_sys::Win32::Security::WinTrust::*;
