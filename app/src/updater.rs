@@ -111,7 +111,7 @@ pub enum Found {
     /// The published version is this one or older.
     Current,
     /// No update information is published at all (a 404): GitHub's /releases/latest skips
-    /// pre-releases, so while every release is a preview there is none to compare with.
+    /// pre-releases, so when only pre-releases are published there is none to compare with.
     Unpublished,
 }
 
