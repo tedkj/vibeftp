@@ -128,7 +128,7 @@ certificate is new, so Windows SmartScreen may still warn before it runs. You ca
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeFTP_0.3.2-preview_x64-setup.exe
+Get-FileHash .\VibeFTP_0.3.3_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
