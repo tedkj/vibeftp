@@ -1327,9 +1327,15 @@ fn lock_name(kind: &str, key: &[u8]) -> Option<String> {
 /// is spelled (case, short names, a long path). It opens `path`: only a path the app's path rule
 /// (the guard) has already passed.
 pub fn identity_key(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx};
+    use std::os::windows::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().access_mode(READ_ATTRIBUTES).share_mode(7).custom_flags(BACKUP_SEMANTICS).open(path)?;
+    handle_key(&f)
+}
+
+/// `identity_key` of a file already open (its handle has FILE_READ_ATTRIBUTES).
+fn handle_key(f: &std::fs::File) -> std::io::Result<Vec<u8>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx};
     let h = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
     // SAFETY: a zeroed plain struct the call fills, of the size given; an open handle.
     let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
@@ -1347,6 +1353,16 @@ pub fn identity_key(path: &Path) -> std::io::Result<Vec<u8>> {
     key.extend_from_slice(&((u64::from(old.nFileIndexHigh) << 32) | u64::from(old.nFileIndexLow)).to_le_bytes());
     key.extend_from_slice(&[0u8; 8]);
     Ok(key)
+}
+
+/// The file at `path` deleted only when it is still the very file `key` names (`handle_key`):
+/// opened as itself (a link at the name is never followed), its identity asked on that same
+/// handle, and marked deleted through it. Whatever else is at the name now, or nothing, is left as
+/// it is; so is a file someone holds open without sharing deletion.
+fn delete_if_same(path: &Path, key: &[u8]) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let Ok(f) = std::fs::OpenOptions::new().access_mode(DELETE | READ_ATTRIBUTES).share_mode(7).custom_flags(OPEN_REPARSE_POINT).open(path) else { return false };
+    handle_key(&f).is_ok_and(|k| k == key) && dispose(&f).is_ok()
 }
 
 /// A run file's place as a key: its folder's identity and its name as the folder spells it (the
@@ -2833,6 +2849,7 @@ pub fn start<H: Host>(cfg: &Config, host: &H, d: Detach) -> Result<Started, H::E
         None => rename_open(&f, pins.held(), &wide(&format!("{id}.json")), false),
         Some(_) => rename_open(&f, None, &nt_path(&file), replace),
     };
+    // Ok: the second temporary file when the first could not be renamed there (else the first).
     let moved = match moved {
         Err(e) if e.raw_os_error() == Some(NOT_SAME_DEVICE) => {
             // The runs folder only seemed to be on the place's volume: written again beside it.
@@ -2845,33 +2862,45 @@ pub fn start<H: Host>(cfg: &Config, host: &H, d: Detach) -> Result<Started, H::E
                     if r.is_err() {
                         let _ = dispose(&f2);
                     }
-                    r
+                    r.map(|_| Some(f2))
                 }
                 Err(e) => Err(e),
             }
         }
-        r => r,
+        r => r.map(|_| None),
     };
-    if let Err(e) = moved {
-        let r = if !replace && taken(&e) {
-            Refusal::new("refused", "Something appeared at the run file's place while the run was being started.").state("appeared")
-        } else {
-            Refusal::new("io", "The run file could not be put in place.").detail(e.to_string())
-        };
-        let_go(&booked, Some(&f));
-        return Err(host.refuse(r.path(&file)));
-    }
+    let second = match moved {
+        Ok(second) => second,
+        Err(e) => {
+            let r = if !replace && taken(&e) {
+                Refusal::new("refused", "Something appeared at the run file's place while the run was being started.").state("appeared")
+            } else {
+                Refusal::new("io", "The run file could not be put in place.").detail(e.to_string())
+            };
+            let_go(&booked, Some(&f));
+            return Err(host.refuse(r.path(&file)));
+        }
+    };
+    // The identity of the file this call put at the place, taken from its own handle: a clean-up
+    // below deletes that file only, never whatever else is at the name by then. Its handle is not
+    // kept, so the copy opens the file as it always has.
+    let mine = handle_key(second.as_ref().unwrap_or(&f)).ok();
+    drop(second);
     drop(f);
     let_go(&booked, None);
     drop(booked);
     // The copy waits for its file while this process lives; a copy that gave up meanwhile (this
     // process stalled past its wait) has let go of the lock: no ok for it. A copy that already
-    // ran and finished in that moment has its final state: ok, its file stays.
+    // ran and finished in that moment has its final state: ok, its file stays. With `--out`, the
+    // file this call made is taken back only while it is still at the place (its identity
+    // matches); a file replaced there since stays (with `--overwrite` the old file is gone).
     if !pins.is_held(&format!("{id}.lock")) && final_state_in(&pins, cfg, &id).is_none() {
         match d.place {
             None => pins.delete(&format!("{id}.json")),
             Some(_) => {
-                let _ = std::fs::remove_file(&file);
+                if let Some(k) = &mine {
+                    delete_if_same(&file, k);
+                }
             }
         }
         return Err(host.refuse(Refusal::new("io", "The background run did not begin in time.").state("not_begun")));
