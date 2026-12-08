@@ -26,6 +26,11 @@ which you can turn off in the menu, or when you ask) and getvibeware.com when yo
 signature before anything is installed. To check the installer's code signature during an update,
 Windows itself may fetch certificates from Windows Update and Certum (who issued the certificate).
 
+"Check this install" fetches only the release list. Its signature check stays offline, so it does
+not ask whether the signing certificate was revoked. It compares each file with the signed release
+list instead. An old copy of that list can hide that a newer version exists. It cannot make a
+changed file pass.
+
 ## From a script or an AI agent
 
 `VibeFTP-cli.exe` (built from `app/src/bin/vibeftp-cli.rs`, installed beside `VibeFTP.exe`)
@@ -33,9 +38,10 @@ is VibeFTP for scripts and AI agents: a console program that answers with one JS
 stdout (exit code 0 done, 1 not done, 2 wrong command line), so `$x = & VibeFTP-cli.exe sites` in
 PowerShell waits for it and captures the answer. `VibeFTP-cli.exe help` describes every command,
 option, field and error code. It never opens a window or a dialog, never asks for administrator
-rights and never changes VibeFTP's settings or sites.
+rights and never changes VibeFTP's preferences. It changes your saved sites only when it is asked
+to with `site add`, `site edit` or `site remove` (below).
 
-It works only on sites you opened to it: each saved site has an **Agents** switch in the site
+It connects only to sites you opened to it: each saved site has an **Agents** switch in the site
 manager (Off, Look, Change), and it is Off until you change it. Look lets it read; Change also
 lets it change the server the way the window does (below). The command line never sets that
 switch itself. A site that is off is
@@ -79,7 +85,12 @@ bytes, and at the end the command's own numbers and ids), `stop <id>` ends it be
 (the file in flight is kept as `get`'s part, or settled by `apply`'s record), `runs` lists them.
 At most 4 run at once; closing the site's Agents switch ends a run too. A run that ended just as
 its last progress save failed is still answered as ended, and its summary says the numbers are
-from the save before.
+from the save before. A background run leaves the terminal's job when the job allows it, so it
+keeps running after the terminal closes. With `--out <file> --overwrite`, the old file is gone
+once the run starts.
+
+`cli_guard.rs`, `cli_core.rs` and `cli_runs.rs` in `app/src/` are the same files in every VibeWare
+app, byte for byte. Not every app uses every part of them.
 
 On a site you set to **Change** it does what the window does, FTP, FTPS and SFTP alike: upload
 files and whole folders, delete, make folders, rename and
@@ -98,7 +109,9 @@ that look and the change can be replaced or removed. On an SFTP server that offe
 file `plan` saw (never through a link swapped in), VibeFTP's own folders are never uploaded, and
 `undo`/`recover` act only on a batch bound to the plan it applied; someone who can already write
 VibeFTP's own data folder as you can forge those files. `site add`/`edit`/`remove` work like the
-site manager; changing a site's server or user forgets its saved password, and a host key or
+site manager. They contact no server, so they do not depend on the Agents switch: they can edit or
+remove any saved site, whatever its switch says. They never change the switch itself, and a new
+site starts Off. Changing a site's server or user forgets its saved password, and a host key or
 certificate is still trusted only in the window. A plain-FTP site sends its saved password
 unencrypted, exactly as the window does for that site. An error never carries the server's own
 words (only a kind and a reply code), and VibeFTP masks a saved password in every log line and
@@ -118,13 +131,25 @@ installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 Get-FileHash .\VibeFTP_0.3.2-preview_x64-setup.exe
 ```
 
-The app looks for full releases only, so a preview doesn't update itself to the next preview: get
-that one from Releases.
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
+The app looks for updates among full releases only, never pre-releases.
+
+The uninstaller removes both exes, the uninstaller itself, the licence files, the Start menu
+shortcut, the install folder (by default `%LOCALAPPDATA%\Programs\VibeFTP`) when nothing else is
+left in it, downloaded updates
+(`%LOCALAPPDATA%\com.tedkj.vibeftp\update`) and the uninstall entry in the registry
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeFTP`). It leaves your data, so a
+reinstall finds it where it was: sites, known hosts and preferences in
+`%APPDATA%\com.tedkj.vibeftp`, edit copies and the command line's records and runs in
+`%LOCALAPPDATA%\com.tedkj.vibeftp`, and saved passwords in Windows Credential Manager. Delete
+those yourself to remove everything.
 
 ## Building from source
 
-You need a current Rust toolchain on Windows (the MSVC target) and NASM, which assembles the
-crypto code (aws-lc).
+You need Rust on Windows (the MSVC target) and NASM, which assembles the crypto code (aws-lc).
+`rust-toolchain.toml` pins Rust 1.99.1, and rustup picks it up by itself.
 
 ```sh
 cargo build --release -p vibeftp-app --bin vibeftp-native --bin vibeftp-cli
@@ -133,6 +158,13 @@ cargo build --release -p vibeftp-app --bin vibeftp-native --bin vibeftp-cli
 The app is then at `target\release\vibeftp-native.exe` and its command line at
 `target\release\vibeftp-cli.exe`. `cargo run -p vibeftp-app --bin kitchen`
 shows the design system's kitchen sink.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published.
+
+`cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that
+the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
 
 ### Building the installer
 

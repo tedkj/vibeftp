@@ -1,7 +1,8 @@
 //! The command line, for scripts and AI agents: `VibeFTP-cli.exe <command> [arguments]` (contract
 //! 2, the same in every VibeWare app), a console program beside the window's exe
 //! (src/bin/vibeftp-cli.rs hands over here). Exactly one JSON document on stdout and an exit code;
-//! no window, dialog, prompt, elevation, update check or settings write.
+//! no window, dialog, prompt, elevation, update check or preferences write (saved sites change only
+//! by `site add|edit|remove`).
 //!
 //! A SERVER IS CONTACTED ONLY FOR SITES THE PERSON OPENED. Each saved site carries the person's
 //! own switch, set in the site manager (`agents`: off, look or change; `Site::agents`, kept in

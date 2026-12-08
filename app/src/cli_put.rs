@@ -1,6 +1,8 @@
 //! VibeFTP-cli.exe's writer (contract 2, F17, F19, F20, F22, F23): `plan put|delete|mkdir|rename|
-//! chmod`, `apply`, `undo`, `recover`, `history`, and `site add|edit|remove`, on sites whose
-//! Agents switch says `change` (the person's own gate, never set here).
+//! chmod`, `apply`, `undo`, `recover` and `history`, on sites whose Agents switch says `change`
+//! (the person's own gate, never set here); and `site add|edit|remove`, which contact no server
+//! and so do not read the switch: they act on any saved site, carry its switch through unchanged,
+//! and a new site starts Off.
 //!
 //! WINDOW PARITY (the owner's direction, 2026-11-25: "we should not be the agent's safety net").
 //! What the person can do in the window, the command line can be asked for, the way the window
