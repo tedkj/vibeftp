@@ -13,7 +13,7 @@ use vibeftp_core::protocol::Looks;
 use vibeftp_core::types::{Action, ConnectResult, EditChanged, Entry, Kept, PinnedBefore, Policy, Site, SiteList};
 use vibeftp_core::Core;
 use crate::prefs::{Prefs, Store};
-use crate::updater::{Offer, Ready, Updater};
+use crate::updater::{Found, Offer, Ready, Updater};
 
 pub type Fut<T> = Pin<Box<dyn Future<Output = Result<T>>>>;
 
@@ -87,8 +87,8 @@ pub trait Backend {
     /// Put text on the clipboard (the Copy buttons). Synchronous: it is quick, and the button
     /// says "Copied" only once it worked.
     fn copy_text(&self, text: String) -> Result<()>;
-    /// A newer version on offer (SLINT-PORT-PLAN 4c), if any.
-    fn update_check(&self) -> Fut<Option<Offer>>;
+    /// What a look for a newer version found (SLINT-PORT-PLAN 4c).
+    fn update_check(&self) -> Fut<Found>;
     /// Download and verify it; nothing runs yet.
     fn update_download(&self, offer: Offer) -> Fut<Ready>;
     /// Start a verified installer (silent, restarting VibeFTP). The caller quits once it has.
@@ -258,7 +258,7 @@ impl Backend for CoreBackend {
     fn copy_text(&self, text: String) -> Result<()> {
         crate::host::copy_text(&text)
     }
-    fn update_check(&self) -> Fut<Option<Offer>> {
+    fn update_check(&self) -> Fut<Found> {
         self.updates(|u| Box::pin(async move { u.check().await }))
     }
     fn update_download(&self, offer: Offer) -> Fut<Ready> {

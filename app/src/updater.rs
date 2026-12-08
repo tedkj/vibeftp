@@ -103,6 +103,28 @@ pub struct Offer {
     signature: String,
 }
 
+/// What a look for updates found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    /// A newer version, its signed promise already checked.
+    Offer(Offer),
+    /// The published version is this one or older.
+    Current,
+    /// No update information is published at all (a 404): GitHub's /releases/latest skips
+    /// pre-releases, so while every release is a preview there is none to compare with.
+    Unpublished,
+}
+
+impl Found {
+    /// The offer, if there is one.
+    pub fn offer(self) -> Option<Offer> {
+        match self {
+            Found::Offer(o) => Some(o),
+            Found::Current | Found::Unpublished => None,
+        }
+    }
+}
+
 /// A verified installer waiting to be started (`None` in the controller's tests).
 pub struct Ready(pub(crate) Option<Verified>);
 
@@ -167,11 +189,12 @@ impl Updater {
         Ok(Updater { policy, client })
     }
 
-    /// The newer version on offer, if any. No manifest at all (404) is no offer: GitHub's
-    /// /releases/latest skips pre-releases, so until the first full release there is none.
-    pub async fn check(&self) -> Result<Option<Offer>, String> {
+    /// The newer version on offer, if any. No manifest at all (404) is no offer, and is told
+    /// apart from "this is the latest": GitHub's /releases/latest skips pre-releases, so until
+    /// the first full release there is nothing to compare with.
+    pub async fn check(&self) -> Result<Found, String> {
         let Some(body) = self.get(&self.policy.manifest_url, self.policy.max_manifest, self.policy.manifest_timeout, true).await? else {
-            return Ok(None);
+            return Ok(Found::Unpublished);
         };
         let m: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "The update information is not readable".to_string())?;
         let version = m["version"].as_str().ok_or("The update information names no version")?;
@@ -180,7 +203,7 @@ impl Updater {
             return Err("The update information names no readable version".into());
         }
         if !newer(&version, &self.policy.current)? {
-            return Ok(None);
+            return Ok(Found::Current);
         }
         let p = &m["platforms"][PLATFORM];
         let url = p["url"].as_str().ok_or("The update offers nothing for Windows")?.to_string();
@@ -205,7 +228,7 @@ impl Updater {
             return Err("The update's signature does not check out".into());
         }
         self.promised(&offer)?;
-        Ok(Some(offer))
+        Ok(Found::Offer(offer))
     }
 
     /// Download, verify and write the installer. Nothing is written unless it checks out.

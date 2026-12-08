@@ -10,7 +10,7 @@ opt-level = 3
 panic = "abort"
 strip = true
 
-# russh-sftp 3.0.1 with one accessor: the raw session, for a folder read with bounds of its own
-# (vendor/README.md, IN-VibeFTP-2).
+# russh-sftp 3.0.1 with two accessors: the raw session, for a folder read with bounds of its own,
+# and whether the server offers hardlink@openssh.com (vendor/README.md, IN-VibeFTP-2).
 [patch.crates-io]
 russh-sftp = { path = "vendor/russh-sftp-3.0.1" }

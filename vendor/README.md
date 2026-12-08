@@ -61,4 +61,4 @@ A second accessor, `SftpSession::supports_hardlink()` (2026-11-25, VibeFTP-cli.e
 (a link never replaces a file), and must know before it writes anything whether the server
 advertised it; calling `hardlink` to find out would send a request. Remove it once russh-sftp
 exposes its features.
-An upstream pull request for either is worth filing (not filed: nothing of VibeFTP is public yet).
+An upstream pull request for either is worth filing; none is filed yet.

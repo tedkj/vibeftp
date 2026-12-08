@@ -3,13 +3,15 @@
 //! (src/bin/vibeftp-cli.rs hands over here). Exactly one JSON document on stdout and an exit code;
 //! no window, dialog, prompt, elevation, update check or settings write.
 //!
-//! PHASE 1 READS ONLY, AND ONLY ON SITES THE PERSON OPENED. Each saved site carries the person's
+//! A SERVER IS CONTACTED ONLY FOR SITES THE PERSON OPENED. Each saved site carries the person's
 //! own switch, set in the site manager (`agents`: off, look or change; `Site::agents`, kept in
 //! `Site::extra`), off by default. Every command that would contact a server reads sites.json again
 //! and answers `needs_window` (detail `agents_off`) for a site that is off, before anything is
-//! sent. `look` and `change` are read the same in this phase: list (`ls`, `tree`), test the login
-//! (`test`) and download (`get`). The command line never changes the switch, never saves, edits or
-//! deletes a site, never trusts a host key or a certificate, never saves or reads a secret itself.
+//! sent. `look` lets it list (`ls`, `tree`), test the login (`test`) and download (`get`); `change`
+//! also lets it change the server the way the window does (src/cli_put.rs). `site add|edit|remove`
+//! are the site manager's add, edit and remove (src/cli_put.rs): they contact no server, and a new
+//! site starts Off. The command line never changes the switch, never trusts a host key or a
+//! certificate, and never reads a secret itself; a password it saves comes only from standard input.
 //!
 //! A SITE IS ONLY EVER ONE THE APP SAVED, picked by its id or name from sites.json; no host, port,
 //! user or password ever comes from the command line, the environment or a file the caller names.

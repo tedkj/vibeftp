@@ -21,7 +21,7 @@ pub const HOST: &str = "getvibeware.com";
 /// secret half.
 pub const RELEASE_KEY: &str = "RWRtiPHhr0TNUFN/XkthdjPMyH1O9YUG07Ge9MyAFamDUBzJ2agHr7EA";
 /// Who signs the exe: the Certum certificate's name, as Windows shows it (VibeTemplate's docs/CODE-SIGNING.md).
-/// until then: any valid signature counts. Once set, a valid signature by anyone else is a danger.
+/// A valid signature by anyone else is a danger.
 pub const PUBLISHER: &str = "Open Source Developer Ted Kenneth Johansen";
 /// The exe's name in the release list (the installer's name for it, whatever the copy is called).
 pub const EXE: &str = "VibeFTP.exe";

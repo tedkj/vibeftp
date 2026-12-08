@@ -31,10 +31,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
+use crate::updater::Found;
 use transfers::TRef;
 use vibeftp_core::error::AppError;
 use vibeftp_core::types::{Action, Conflict, EditChanged, Entry, LogLine, Protocol, Site};
 use vibeftp_core::Event;
+
+/// "Check for updates" when no update information is published (GitHub's latest release skips
+/// pre-releases, and a release may carry no update file).
+pub const UNPUBLISHED: &str = "No update information is published, so VibeFTP can't tell whether a newer version exists. New versions are on VibeFTP's Releases page on GitHub";
 
 /// Runs the controller's async work on the UI thread.
 pub trait Spawn {
@@ -704,15 +709,21 @@ impl App {
     /// Look for a newer version. `manual` (the menu): say what came of it either way.
     pub async fn check_update(self: Rc<Self>, manual: bool) {
         match self.backend.update_check().await {
-            Ok(Some(offer)) => {
+            Ok(Found::Offer(offer)) => {
                 if let Some(ui) = self.ui.upgrade() {
                     ui.set_update_version(offer.version.as_str().into());
                 }
                 self.st.borrow_mut().update = Some(offer);
             }
-            Ok(None) => {
+            Ok(Found::Current) => {
                 if manual {
                     self.toast("You're on the latest version".to_string(), ToastKind::Ok);
+                }
+            }
+            // Nothing published to compare with, so "latest" would be a guess.
+            Ok(Found::Unpublished) => {
+                if manual {
+                    self.info(UNPUBLISHED.to_string());
                 }
             }
             Err(e) => {
@@ -734,7 +745,7 @@ impl App {
         self.st.borrow_mut().updating = true;
         self.push_updating();
         match self.backend.update_check().await {
-            Ok(None) => {
+            Ok(Found::Current | Found::Unpublished) => {
                 {
                     let mut st = self.st.borrow_mut();
                     st.update = None;
@@ -746,7 +757,7 @@ impl App {
                 self.info("That update is no longer available".to_string());
             }
             Err(e) => self.error(format!("Update failed: {e}")),
-            Ok(Some(offer)) => {
+            Ok(Found::Offer(offer)) => {
                 if let Some(ui) = self.ui.upgrade() {
                     ui.set_update_version(offer.version.as_str().into());
                 }
