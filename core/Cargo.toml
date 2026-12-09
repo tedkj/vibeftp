@@ -1,6 +1,6 @@
 [package]
 name = "vibeftp-core"
-version = "0.3.3"
+version = "0.3.4"
 description = "VibeFTP's engine: FTP/FTPS/SFTP, connection pools, transfers, edit copies, sites and pins. No UI."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"

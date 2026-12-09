@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use vibeftp_core::error::AppError;
-use vibeftp_core::types::{Entry, Protocol, Site, join_remote, split_remote};
+use vibeftp_core::types::{AGENTS_FIELD, Entry, Protocol, Site, join_remote, split_remote};
 use windows_sys::Win32::Foundation::HANDLE;
 
 /// The most files and folders one plan holds: get's walk bound (a hostile tree stays bounded; a
@@ -452,7 +452,8 @@ fn read_plan_file(plans: &guard::OwnFolder, id: &str) -> Result<Option<PlanFile>
             && p.inputs.len() <= PUT_FILES
             && ["put", "delete", "mkdir", "rename", "chmod"].contains(&p.kind.as_str())
             && (p.kind != "put" || check_to(&p.folder).is_ok())
-            && (p.kind == "put" || p.inputs.iter().all(|t| check_to(t).is_ok()))
+            // The root itself is no row of a change: `plan delete site /` would empty the server.
+            && (p.kind == "put" || p.inputs.iter().all(|t| check_to(t).is_ok() && t != "/"))
     }))
 }
 
@@ -2382,10 +2383,22 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
     } else {
         None
     };
-    // The Agents switch is never set here: an edit carries the site's own field through unchanged,
-    // and a new site has none (Off).
+    // The Agents switch is never opened here: a new site has none (Off), and an edit carries the
+    // site's own field through. But the person opened ONE server to agents, not a name: a site
+    // re-pointed at another server or user goes back to Off, or an agent allowed to change a site
+    // could point it at a server of its own choosing and send the person's files there. Only the
+    // person, in the site manager, opens it again.
+    let closed = repointed && s.agents() != "off";
+    if repointed {
+        s.extra.remove(AGENTS_FIELD);
+    }
     let kept = engine.site_save(s, password, deadline).map_err(save_failure)?;
-    let summary = format!("{} the site {}{}.", if a.what == "add" { "Added" } else { "Saved" }, cli::label(&kept), if repointed && !a.password_stdin { "; its saved password was forgotten, since it now names another server or user" } else { "" });
+    let summary = format!("{} the site {}{}.", if a.what == "add" { "Added" } else { "Saved" }, cli::label(&kept), match (repointed, a.password_stdin, closed) {
+        (false, ..) | (true, true, false) => "",
+        (true, false, false) => "; its saved password was forgotten, since it now names another server or user",
+        (true, true, true) => "; it is closed to scripts and agents again, since it now names another server or user (the person opens it in VibeFTP's site manager)",
+        (true, false, true) => "; its saved password was forgotten and it is closed to scripts and agents again, since it now names another server or user (the person opens it in VibeFTP's site manager)",
+    });
     let mut r = J::result(summary, vec![("site", obj! { "id" => kept.id.as_str(), "name" => kept.name.as_str(), "protocol" => format!("{:?}", kept.protocol).to_lowercase(), "host" => kept.host.as_str(), "port" => kept.port as u64, "agents" => kept.agents() })]);
     r.set("password_saved", kept.has_password);
     Ok(Outcome::ok(r))

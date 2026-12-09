@@ -110,8 +110,9 @@ file `plan` saw (never through a link swapped in), VibeFTP's own folders are nev
 `undo`/`recover` act only on a batch bound to the plan it applied; someone who can already write
 VibeFTP's own data folder as you can forge those files. `site add`/`edit`/`remove` work like the
 site manager. They contact no server, so they do not depend on the Agents switch: they can edit or
-remove any saved site, whatever its switch says. They never change the switch itself, and a new
-site starts Off. Changing a site's server or user forgets its saved password, and a host key or
+remove any saved site, whatever its switch says. They never open the switch, and a new site starts
+Off. Changing a site's server or user forgets its saved password and sets its switch back to Off
+(you opened one server to agents, not a name), and a host key or
 certificate is still trusted only in the window. A plain-FTP site sends its saved password
 unencrypted, exactly as the window does for that site. An error never carries the server's own
 words (only a kind and a reply code), and VibeFTP masks a saved password in every log line and
@@ -128,7 +129,7 @@ certificate is new, so Windows SmartScreen may still warn before it runs. You ca
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeFTP_0.3.3_x64-setup.exe
+Get-FileHash .\VibeFTP_0.3.4_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
