@@ -3,9 +3,10 @@
 An FTP, FTPS and SFTP client for Windows that stays small and out of your way.
 
 Two panes, this computer and the server, with a transfer queue between them. Saved sites keep
-their passwords in Windows Credential Manager, never in a file. Server host keys and certificates
-are pinned the first time you trust them, so a changed one stops the connection and asks you
-again. Open a remote file in your own editor and VibeFTP sends your saves back. It is written in
+their passwords in Windows Credential Manager, never in a file. An SFTP server's host key, and an
+FTPS certificate that no public authority vouches for, is pinned the first time you trust it, so
+a changed one stops the connection and asks you again. An FTPS certificate from a public
+authority is accepted as a browser would accept it. Open a remote file in your own editor and VibeFTP sends your saves back. It is written in
 Rust with a native Slint interface, with no browser engine inside, and uses about 9 MB of memory
 when idle.
 
