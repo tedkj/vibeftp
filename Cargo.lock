@@ -6457,6 +6457,7 @@ dependencies = [
  "tokio",
  "vibeftp-core",
  "vibeftp-release",
+ "vibeware-cli",
  "windows-sys 0.101.0",
 ]
 
@@ -6491,6 +6492,15 @@ dependencies = [
  "minisign-verify",
  "scrypt",
  "serde_json",
+]
+
+[[package]]
+name = "vibeware-cli"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

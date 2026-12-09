@@ -66,6 +66,10 @@ minisign-verify = "0.3"
 # only checks it together with the download).
 ed25519-dalek = "3.0"
 base64 = "0.23"
+# The command line's shared plumbing (cli_core, cli_guard, cli_runs): one library for every
+# VibeWare app. A path while the library is unpublished; a pinned commit of its repository
+# from the first release that uses it.
+vibeware-cli = { path = "../../vibeware-cli" }
 # The shell calls (open, reveal), collation, folder lookups and the clipboard; About's install
 # check (WinHTTP for the release list, WinVerifyTrust and the signer's name, BCrypt's SHA-256,
 # the exe's file identity for an update under the running app).
@@ -93,15 +97,6 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
-    # The command line's shared files (src/cli_core.rs, cli_guard.rs) and its downloads: local
-    # times, Windows' table of this logon session's connections (local, no packet), files made,
-    # renamed and deleted inside a folder held open (NtCreateFile, NtSetInformationFile).
-    "Win32_System_Time",
-    "Win32_System_IO",
-    "Win32_System_Threading",
-    "Win32_NetworkManagement_NetManagement",
-    "Wdk_Foundation",
-    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]
