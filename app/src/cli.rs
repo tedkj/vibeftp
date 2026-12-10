@@ -1217,6 +1217,13 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
     if matches!(l, Line::Start(_) | Line::Detached { .. } | Line::Status(_) | Line::Stop(_) | Line::Runs(_)) && off_pc.contains(&svc.paths.local_data) {
         return Outcome::fail(Failure::refused("VibeFTP's local data folder is not on this PC (a profile kept on a server), so no background run was looked at or started.", PROFILE_OFF_PC).with_path(&svc.paths.local_data));
     }
+    // A portable copy whose VibeFTP-data is a link is refused for every command: its sites, its
+    // trusted servers and its records would all be read or written through the link.
+    if let Some(dir) = svc.portable.as_deref().filter(|d| crate::portable::data_root_is_link(d))
+        && !matches!(l, Line::Core)
+    {
+        return Outcome::fail(Failure::refused("VibeFTP-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was read or sent.", "link").with_path(&dir.join(crate::portable::DATA)));
+    }
     // A fresh portable copy whose window never ran has no VibeFTP-data yet: it is made right before
     // a command that may write (a record, a plan, a site, a background run). A failure is left to
     // the writer, which then refuses in its own words (a write-protected stick).

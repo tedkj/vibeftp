@@ -154,13 +154,26 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
     }
 }
 
-/// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file.
+/// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file. A
+/// `VibeFTP-data` that is a link counts as a folder that cannot be written: nothing is written
+/// through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
         return Mode::Installed;
     }
-    if writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
+    if !data_root_is_link(&dir) && writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
+}
+
+/// Whether `<dir>\VibeFTP-data` is a link (a junction or a symbolic link). The shared library
+/// takes no link from the data folders down, but this one sits above them, where it goes through
+/// a junction to a local disk (a profile moved by one works): so the window and the command line
+/// refuse such a link themselves, or anyone holding the stick could send their writes into another
+/// folder.
+pub fn data_root_is_link(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
 /// The app's folders of a portable copy: `config` for sites, trusted servers and settings, `local`
@@ -185,10 +198,10 @@ pub fn drive_of(p: &Path) -> Option<char> {
 
 /// The command line, right before its first write into a portable copy's folders: makes
 /// `<dir>\VibeFTP-data` itself, that one folder only (never a folder above it), so a fresh copy
-/// whose window never ran can write too. A folder already there is fine. Nothing is followed or
-/// written through here: the shared library walks the folders down from the drive afterwards, as
-/// it does for an installed copy's (above its `config` and `local` a junction is judged by its
-/// target and a symbolic link refused; from them down no link at all is taken).
+/// whose window never ran can write too. A folder already there is fine (`data_root_is_link` then
+/// says whether it may be used). Nothing is followed or written through here: the shared library
+/// walks the folders down from the drive afterwards (from `config` and `local` down no link at all
+/// is taken).
 pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
     match std::fs::create_dir(dir.join(DATA)) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),

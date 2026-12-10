@@ -923,7 +923,11 @@ pub fn on_exit(state: &Core) {
 /// folder older versions kept them in, under %TEMP%: nothing is saved there any more, so its
 /// week-old folders go whole, in whichever layout those versions wrote.
 pub fn sweep_old_copies(state: &Core) {
-    sweep_old_in(&[edit_root(state)], false);
+    // A read-only portable copy keeps no edit copies, and touches none (its data folder may be a
+    // link that leads elsewhere).
+    if !read_only(state) {
+        sweep_old_in(&[edit_root(state)], false);
+    }
     // A portable copy leaves this PC's %TEMP% to the installed copy.
     if state.paths.portable.is_none() {
         sweep_old_in(&[std::env::temp_dir().join("VibeFTP")], true);
@@ -2147,6 +2151,12 @@ pub fn edit_root(state: &Core) -> PathBuf {
     state.paths.local_data.join("edit")
 }
 
+/// A portable copy whose folder cannot be written, or whose data folder is a link: nothing is
+/// written into its folders.
+fn read_only(state: &Core) -> bool {
+    state.paths.portable.as_ref().is_some_and(|p| p.read_only)
+}
+
 /// Download a remote file to a private folder, open it with the default app and
 /// watch it. Every save emits `edit-changed`; the UI queues the upload.
 /// `id`: the transfer id the download runs under (`cancel_transfer` stops it).
@@ -2159,6 +2169,9 @@ pub async fn edit_open(
     id: String,
     discard: bool,
 ) -> Result<String> {
+    if read_only(state) {
+        return Err(AppError::Msg("This portable copy's folder cannot be written, so a file cannot be opened for editing here; download it instead".into()));
+    }
     let sess = state.session(&session)?;
     let (_, name) = split_remote(&path);
     if !safe_name(&name) {
