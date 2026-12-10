@@ -125,8 +125,7 @@ Get the installer from [Releases](https://github.com/tedkj/vibeftp/releases). It
 user only, without admin rights, and puts `VibeFTP.exe` and its command line `VibeFTP-cli.exe` in
 place together: an update replaces both or neither, and the uninstaller removes nothing while
 either one is still running. The installer, both exes and the uninstaller are code signed by
-"Open Source Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatures). The
-certificate is new, so Windows SmartScreen may still warn before it runs. You can also compare the
+"Open Source Developer Ted Kenneth Johansen" (right-click › Properties › Digital Signatures). You can also compare the
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
