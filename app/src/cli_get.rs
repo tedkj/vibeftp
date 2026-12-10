@@ -822,10 +822,64 @@ impl<'a> Chain<'a> {
     }
 }
 
+/// One entry of a page of FILE_ID_BOTH_DIR_INFO, as read out of it.
+struct PageEntry {
+    name: Vec<u16>,
+    attributes: u32,
+    /// With a reparse point, its tag.
+    ea: u32,
+}
+
+/// The entries of one page that `GetFileInformationByHandleEx` filled with FILE_ID_BOTH_DIR_INFO
+/// (`.` and `..` among them), and whether the whole page held together. Every entry is checked
+/// against the page before any of it is read: the entry 8-byte aligned, its fixed part inside the
+/// page, its name not empty and inside the page, the next entry's offset 0 (the last) or past this
+/// entry's name. At the first entry that breaks a rule the walk ends: the entries before it, and
+/// false. Windows does not say how much of the page it filled, so the page's size is the bound.
+fn page_entries(page: &[u64]) -> (Vec<PageEntry>, bool) {
+    use std::mem::offset_of;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO as E;
+    // SAFETY: the page's own bytes seen as bytes (any value is a valid u8, which needs no
+    // alignment), for as long as the page is borrowed.
+    let bytes = unsafe { std::slice::from_raw_parts(page.as_ptr().cast::<u8>(), size_of_val(page)) };
+    let (whole, header) = (size_of::<E>(), offset_of!(E, FileName));
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    loop {
+        // The entry's fixed part: 8-byte aligned, inside the page.
+        if !at.is_multiple_of(8) || at.checked_add(whole).is_none_or(|end| end > bytes.len()) {
+            return (out, false);
+        }
+        let fixed = &bytes[at..at + whole];
+        let u32_at = |o: usize| u32::from_le_bytes([fixed[o], fixed[o + 1], fixed[o + 2], fixed[o + 3]]);
+        let (next, len) = (u32_at(offset_of!(E, NextEntryOffset)) as usize, u32_at(offset_of!(E, FileNameLength)) as usize);
+        // The name: not empty, inside the page.
+        if len < 2 || (at + header).checked_add(len).is_none_or(|end| end > bytes.len()) {
+            return (out, false);
+        }
+        // The next entry: none, or past this one's name (so the walk only moves forward).
+        if next != 0 && next < header + len {
+            return (out, false);
+        }
+        let name = bytes[at + header..at + header + len].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        out.push(PageEntry { name, attributes: u32_at(offset_of!(E, FileAttributes)), ea: u32_at(offset_of!(E, EaSize)) });
+        if next == 0 {
+            return (out, true);
+        }
+        match at.checked_add(next) {
+            Some(n) => at = n,
+            None => return (out, false),
+        }
+    }
+}
+
 /// The names in a folder held by `h` (FileIdBothDirectoryInfo through the handle, never by name):
-/// at most `cap`.
+/// at most `cap`. A failed call, or a page that does not hold together (`page_entries`), ends the
+/// walk with the names read so far: they are only candidates for the sweep of this command line's
+/// own parts, each opened by handle and looked at again before anything is done to it, so a
+/// shorter list only leaves something alone.
 fn names_in(h: HANDLE, cap: usize) -> Vec<String> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
+    use windows_sys::Win32::Storage::FileSystem::{FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
     let mut out = Vec::new();
     let mut buf = vec![0u64; 8 * 1024];
     let mut first = true;
@@ -836,19 +890,15 @@ fn names_in(h: HANDLE, cap: usize) -> Vec<String> {
         if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) } == 0 {
             break;
         }
-        let base = buf.as_ptr() as *const u8;
-        let mut at = 0usize;
-        loop {
-            // SAFETY: Windows filled whole entries from `base`; each says where the next is.
-            let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_BOTH_DIR_INFO) };
-            let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-            // SAFETY: the entry's name, FileNameLength bytes after its header, inside the buffer.
-            let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.FileNameLength as usize / 2) };
-            out.push(String::from_utf16_lossy(name));
-            if e.NextEntryOffset == 0 || out.len() >= cap {
-                break;
+        let (entries, whole) = page_entries(&buf);
+        for e in entries {
+            out.push(String::from_utf16_lossy(&e.name));
+            if out.len() >= cap {
+                return out;
             }
-            at += e.NextEntryOffset as usize;
+        }
+        if !whole {
+            break;
         }
     }
     out
@@ -1022,8 +1072,10 @@ pub(crate) struct RawEntry {
     pub folder: bool,
 }
 
+/// A page that does not hold together (`page_entries`) fails the listing with ERROR_INVALID_DATA:
+/// a listing cut short there would let put copy part of a folder and call it done.
 pub(crate) fn list_raw(h: HANDLE, cap: usize) -> std::io::Result<(Vec<RawEntry>, bool)> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
+    use windows_sys::Win32::Storage::FileSystem::{FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
     let mut out = Vec::new();
     let mut buf = vec![0u64; 8 * 1024];
     let mut first = true;
@@ -1035,26 +1087,19 @@ pub(crate) fn list_raw(h: HANDLE, cap: usize) -> std::io::Result<(Vec<RawEntry>,
             let e = std::io::Error::last_os_error();
             return if e.raw_os_error() == Some(18) { Ok((out, false)) } else { Err(e) };
         }
-        let base = buf.as_ptr() as *const u8;
-        let mut at = 0usize;
-        loop {
-            // SAFETY: Windows filled whole entries from `base`; each says where the next is.
-            let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_BOTH_DIR_INFO) };
-            let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-            // SAFETY: the entry's name, FileNameLength bytes after its header, inside the buffer.
-            let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.FileNameLength as usize / 2) };
-            if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
+        let (entries, whole) = page_entries(&buf);
+        for e in entries {
+            if e.name != [u16::from(b'.')] && e.name != [u16::from(b'.'), u16::from(b'.')] {
                 if out.len() >= cap {
                     return Ok((out, true));
                 }
                 // With a reparse point, EaSize holds its tag.
-                let link = e.FileAttributes & A_REPARSE != 0 && e.EaSize & SURROGATE != 0;
-                out.push(RawEntry { name: OsString::from_wide(name), link, placeholder: !link && e.FileAttributes & A_PLACEHOLDER != 0, folder: e.FileAttributes & A_DIRECTORY != 0 });
+                let link = e.attributes & A_REPARSE != 0 && e.ea & SURROGATE != 0;
+                out.push(RawEntry { name: OsString::from_wide(&e.name), link, placeholder: !link && e.attributes & A_PLACEHOLDER != 0, folder: e.attributes & A_DIRECTORY != 0 });
             }
-            if e.NextEntryOffset == 0 {
-                break;
-            }
-            at += e.NextEntryOffset as usize;
+        }
+        if !whole {
+            return Err(std::io::Error::from_raw_os_error(13));
         }
     }
 }
