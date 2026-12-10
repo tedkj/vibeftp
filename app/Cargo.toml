@@ -1,6 +1,6 @@
 [package]
 name = "vibeftp-app"
-version = "0.3.4"
+version = "0.3.5"
 description = "VibeFTP: an FTP, FTPS and SFTP client for Windows on a native Slint UI (software renderer)."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
@@ -69,7 +69,7 @@ base64 = "0.23"
 # The command line's shared plumbing (cli_core, cli_guard, cli_runs): one library for every
 # VibeWare app. A path while the library is unpublished; a pinned commit of its repository
 # from the first release that uses it.
-vibeware-cli = { path = "../../vibeware-cli" }
+vibeware-cli = { git = "https://github.com/tedkj/vibeware-cli", rev = "a9bdcd9a4a732d18f990930d1c71dce21ea2d20d" }
 # The shell calls (open, reveal), collation, folder lookups and the clipboard; About's install
 # check (WinHTTP for the release list, WinVerifyTrust and the signer's name, BCrypt's SHA-256,
 # the exe's file identity for an update under the running app).

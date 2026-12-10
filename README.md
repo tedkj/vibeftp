@@ -91,7 +91,7 @@ keeps running after the terminal closes. With `--out <file> --overwrite`, the ol
 once the run starts.
 
 The command line's shared plumbing (`cli_guard`, `cli_core` and `cli_runs`) is the
-`vibeware-cli` library, the same for every VibeWare app. Not every app uses every part of it.
+[`vibeware-cli`](https://github.com/tedkj/vibeware-cli) library, the same for every VibeWare app. Not every app uses every part of it.
 
 On a site you set to **Change** it does what the window does, FTP, FTPS and SFTP alike: upload
 files and whole folders, delete, make folders, rename and
@@ -130,7 +130,7 @@ certificate is new, so Windows SmartScreen may still warn before it runs. You ca
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeFTP_0.3.4_x64-setup.exe
+Get-FileHash .\VibeFTP_0.3.5_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
