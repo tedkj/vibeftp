@@ -103,6 +103,8 @@ windows-sys = { version = "0.101", features = [
     "Wdk_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Threading",
+    # portable.rs: a stick's disk bus (IOCTL_STORAGE_QUERY_PROPERTY).
+    "Win32_System_Ioctl",
 ] }
 
 [build-dependencies]

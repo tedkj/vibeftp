@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use vibeftp_app::backend::CoreBackend;
 use vibeftp_app::controller::{App, SlintSpawn};
-use vibeftp_app::{AppWindow, host};
+use vibeftp_app::{AppWindow, host, portable};
 use vibeftp_core::{Core, Host};
 
 /// The real release-list fetcher (WinHTTP), the exe's alone: it is in no test build, not the
@@ -74,8 +74,8 @@ fn dev_home() -> Option<vibeftp_core::Paths> {
 
 fn main() -> Result<(), slint::PlatformError> {
     // DLL hardening, first of all: every DLL loaded from here on comes from
-    // System32, never from the exe's own folder (the per-user install folder, which the user's
-    // own programs can write). The static imports are covered by the link flag
+    // System32, never from the exe's own folder (the per-user install folder, or a portable copy's
+    // folder, which the user's own programs can write). The static imports are covered by the link flag
     // /DEPENDENTLOADFLAG:0x800 (build.rs).
     // SAFETY: a process-wide setting with a valid flag; nothing has been loaded by name yet.
     unsafe {
@@ -115,14 +115,31 @@ fn main() -> Result<(), slint::PlatformError> {
     let slint_host = Arc::new(host::SlintHost::default());
     let host: Arc<dyn Host> = slint_host.clone();
     vibeftp_core::logger::install(host.clone());
-    let paths = dev_home().unwrap_or_else(host::paths);
+    // Portable (a USB stick, or a file named portable beside the exe) is decided once, here, from
+    // the exe's final path, before anything is read. A development profile wins, as installed.
+    let dev = dev_home();
+    let mode = match &dev {
+        Some(_) => portable::Mode::Installed,
+        None => portable::detect(&portable::final_path(&std::env::current_exe().unwrap_or_default())),
+    };
+    let paths = match (dev, &mode) {
+        (Some(p), _) => p,
+        (None, portable::Mode::Installed) => host::paths(),
+        // The local pane still starts in the user's home folder (only read there).
+        (None, portable::Mode::Portable { dir }) => vibeftp_core::Paths { home: host::paths().home, ..portable::paths(dir, false) },
+        (None, portable::Mode::ReadOnly { dir }) => vibeftp_core::Paths { home: host::paths().home, ..portable::paths(dir, true) },
+    };
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
     // old binding is gone (`dev_probe`).
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
-    let prefs = vibeftp_app::prefs::Store::new(paths.config.join("prefs.json"));
+    let prefs = match mode {
+        portable::Mode::ReadOnly { .. } => vibeftp_app::prefs::Store::memory_only(paths.config.join("prefs.json")),
+        _ => vibeftp_app::prefs::Store::new(paths.config.join("prefs.json")),
+    };
+    // A portable copy has no updates: the installer would put VibeFTP in this PC's profile.
     let updates = vibeftp_app::updater::Policy::release(paths.local_data.join("update"));
-    let update_failed = vibeftp_app::updater::take_failure(&paths.local_data);
+    let update_failed = if mode.portable() { None } else { vibeftp_app::updater::take_failure(&paths.local_data) };
     let core = Core::new(host, paths);
     {
         let core = core.clone();
@@ -130,8 +147,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let ui = AppWindow::new()?;
-    let mut backend = CoreBackend::new(core.clone(), rt.handle().clone()).with_prefs(prefs.clone());
-    if let Ok(u) = vibeftp_app::updater::Updater::new(updates) {
+    let mut backend = CoreBackend::new(core.clone(), rt.handle().clone()).with_prefs(prefs.clone()).with_mode(mode.clone());
+    if !mode.portable()
+        && let Ok(u) = vibeftp_app::updater::Updater::new(updates)
+    {
         backend = backend.with_updater(u); // (it fails only if no HTTP client can be built)
     }
     let backend = Rc::new(backend);

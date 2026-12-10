@@ -109,6 +109,11 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// A path from UTF-16 units as Windows hands them over (lone surrogates kept).
+pub fn path_from_wide(units: &[u16]) -> PathBuf {
+    PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(units))
+}
+
 /// A path as Windows takes it: its UTF-16 units kept exactly (a lone surrogate included), NUL-ended.
 pub fn wide_path(p: &std::path::Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -276,6 +281,7 @@ pub fn paths() -> Paths {
         config: known_folder(&FOLDERID_RoamingAppData).unwrap_or_else(|| env("APPDATA")).join(ID),
         local_data: known_folder(&FOLDERID_LocalAppData).unwrap_or_else(|| env("LOCALAPPDATA")).join(ID),
         home: known_folder(&FOLDERID_Profile),
+        portable: None,
     }
 }
 
@@ -292,6 +298,7 @@ pub fn paths_unverified() -> Paths {
         config: fetch(&FOLDERID_RoamingAppData).unwrap_or_else(|| env("APPDATA")).join(ID),
         local_data: fetch(&FOLDERID_LocalAppData).unwrap_or_else(|| env("LOCALAPPDATA")).join(ID),
         home: None,
+        portable: None,
     }
 }
 
@@ -299,7 +306,7 @@ pub fn paths_unverified() -> Paths {
 /// (sites, pins, prefs), local data (edit copies, updates) and the local pane's home all inside
 /// it, so a live check never reads or writes the user's real profile.
 pub fn dev_paths(home: &std::path::Path) -> Paths {
-    Paths { config: home.join("config"), local_data: home.join("data"), home: Some(home.join("home")) }
+    Paths { config: home.join("config"), local_data: home.join("data"), home: Some(home.join("home")), portable: None }
 }
 
 /// A rectangle in physical pixels, edges as Win32's RECT has them (right and bottom exclusive).

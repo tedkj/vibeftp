@@ -18,6 +18,7 @@ pub mod launch;
 pub mod model;
 pub mod pane;
 pub mod paths;
+pub mod portable;
 pub mod prefs;
 pub mod text;
 pub mod trust;

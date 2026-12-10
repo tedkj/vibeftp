@@ -41,6 +41,12 @@ use vibeftp_core::Event;
 /// pre-releases, and a release may carry no update file).
 pub const UNPUBLISHED: &str = "No update information is published, so VibeFTP can't tell whether a newer version exists. New versions are on VibeFTP's Releases page on GitHub";
 
+/// What a portable copy still leaves on the PC, for the chip's tip (the family's sentence).
+pub const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists), the folders its file dialogs opened, and an allow rule if you answer its firewall question for active FTP.";
+
+/// A portable copy's password line, for the chip's tip.
+pub const PORTABLE_PASSWORDS: &str = "No password is saved: VibeFTP asks for it at each connect.";
+
 /// Runs the controller's async work on the UI thread.
 pub trait Spawn {
     fn spawn(&self, f: Pin<Box<dyn Future<Output = ()>>>);
@@ -563,6 +569,7 @@ impl App {
         ui.set_connected(connected);
         ui.set_connecting(st.connecting);
         let status = if !st.status.is_empty() { st.status.clone() } else if connected { "Connected".into() } else { "Not connected".into() };
+        let status = if self.backend.mode().portable() { format!("Portable · {status}") } else { status };
         ui.set_status_left(status.into());
         ui.set_status_warn(!st.status.is_empty() && st.status_warn);
         ui.set_status_right(if connected { format!("{} conn{}", st.connections.max(1), if st.busy > 0 { format!(" · {} busy", st.busy) } else { String::new() }).into() } else { SharedString::new() });
@@ -692,6 +699,23 @@ impl App {
     }
 
     /// Change a remembered preference; only the fields that really changed are written.
+    /// A portable copy's rule for the local folder it remembers (`?:\` for a folder on its own
+    /// drive, so it follows the stick to another letter). None for an installed copy.
+    fn kept_paths(&self) -> Option<vibeftp_core::Portable> {
+        self.backend.mode().dir().map(|d| vibeftp_core::Portable { drive: crate::portable::drive_of(d), read_only: false })
+    }
+
+    /// The Portable chip's tip: where this copy keeps its files, that it saves no password, and
+    /// what Windows still records. Empty for an installed copy.
+    pub(crate) fn portable_tip(&self) -> String {
+        let data = |d: &std::path::Path| d.join(crate::portable::DATA).display().to_string();
+        match self.backend.mode() {
+            crate::portable::Mode::Installed => String::new(),
+            crate::portable::Mode::Portable { dir } => format!("Sites, trusted servers and settings are kept in {}. {PORTABLE_PASSWORDS} {PORTABLE_TRACE}", data(&dir)),
+            crate::portable::Mode::ReadOnly { dir } => format!("{} cannot be written: changes to sites, trusted servers and settings are kept until VibeFTP closes. {PORTABLE_PASSWORDS} {PORTABLE_TRACE}", data(&dir)),
+        }
+    }
+
     fn remember(&self, f: impl FnOnce(&mut crate::prefs::Prefs)) {
         let (p, fields) = {
             let mut st = self.st.borrow_mut();
@@ -898,11 +922,16 @@ impl App {
             ui.set_bar_thick(prefs.thick());
             ui.set_log_open(prefs.log);
             ui.set_update_at_start(prefs.update_at_start);
+            ui.set_portable(self.backend.mode().portable());
+            ui.set_portable_tip(self.portable_tip().into());
         }
         {
             let mut st = self.st.borrow_mut();
-            st.local_path_pref = prefs.local_path.clone();
+            st.local_path_pref = self.kept_paths().map_or_else(|| prefs.local_path.clone(), |k| k.resolve(&prefs.local_path));
             st.prefs = prefs;
+        }
+        if matches!(self.backend.mode(), crate::portable::Mode::ReadOnly { .. }) {
+            self.toast("Portable, read-only: sites, trusted servers and settings will not be kept.", ToastKind::Info);
         }
         if self.backend.prefs_broken() {
             self.error("prefs.json could not be read: the window's settings are back to their defaults, and the old file will be kept as prefs.json.broken.");
@@ -914,7 +943,8 @@ impl App {
         let timer = Timer::default();
         timer.start(TimerMode::SingleShot, Duration::from_secs(4), move || {
             // The borrow ends inside `filter`, before the look starts.
-            if let Some(a) = me.upgrade().filter(|a| a.st.borrow().prefs.update_at_start) {
+            // A portable copy has no updates: the installer would put VibeFTP in the profile.
+            if let Some(a) = me.upgrade().filter(|a| a.st.borrow().prefs.update_at_start && !a.backend.mode().portable()) {
                 a.go(|a| a.check_update(false));
             }
         });
@@ -1000,11 +1030,12 @@ impl App {
     }
 
     /// Ask for a password or key passphrase. "Save" puts it in the keychain; a failed save is
-    /// reported and the connect goes on with what was typed.
+    /// reported and the connect goes on with what was typed. A portable copy saves nothing (its
+    /// dialog has no Save).
     async fn ask_secret(self: &Rc<Self>, site: Site, label: &str) -> Option<(Site, String)> {
         let title = if site.name.is_empty() { site.host.clone() } else { site.name.clone() };
         let (pw, save) = self.ask_password(&title, label).await?;
-        let site = if save { self.save_secret(site, &pw).await } else { site };
+        let site = if save && !self.backend.mode().portable() { self.save_secret(site, &pw).await } else { site };
         Some((site, pw))
     }
 
@@ -1233,7 +1264,9 @@ impl App {
             // The site says a password is saved, but the keychain has none or cannot be read.
             AppError::SecretUnavailable(why) => {
                 let what = if site.protocol == Protocol::Sftp && !site.key_path.is_empty() { "Key passphrase" } else { "Password" };
-                if let Some((s, pw)) = self.ask_secret(site.clone(), &format!("{what} (the saved one is unavailable: {why})")).await {
+                // A portable copy saves none: it simply asks.
+                let label = if self.backend.mode().portable() { what.to_string() } else { format!("{what} (the saved one is unavailable: {why})") };
+                if let Some((s, pw)) = self.ask_secret(site.clone(), &label).await {
                     again(self.clone(), s, Some(pw)).await;
                 }
             }
@@ -1469,7 +1502,8 @@ impl App {
                 self.apply(side, change);
                 if !remote {
                     self.st.borrow_mut().local_path_pref = path.clone();
-                    self.remember(|p| p.local_path = path.clone());
+                    let kept = self.kept_paths().map_or_else(|| path.clone(), |k| k.keep(&path));
+                    self.remember(|p| p.local_path = kept);
                 }
                 self.push_pane(side);
                 self.touch_site();

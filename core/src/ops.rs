@@ -203,9 +203,9 @@ async fn with_store<T: Send + 'static>(
     state: &Core,
     f: impl FnOnce(&Store) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let (dir, host) = (state.paths.config.clone(), state.host.clone());
+    let (paths, host) = (state.paths.clone(), state.host.clone());
     tokio::task::spawn_blocking(move || {
-        let store = store(&dir, &host)?;
+        let store = store(&paths, &host)?;
         store.transact(|| f(&store))
     })
     .await
@@ -213,22 +213,22 @@ async fn with_store<T: Send + 'static>(
 }
 
 /// The store, reporting a file it sets aside to the user (`Event::Notice`).
-fn store(dir: &Path, host: &Arc<dyn Host>) -> Result<Store> {
-    Ok(Store::new(dir)?.reporting(host.clone()))
+fn store(paths: &Paths, host: &Arc<dyn Host>) -> Result<Store> {
+    Ok(Store::at(paths)?.reporting(host.clone()))
 }
 
 /// Keychain work, off the main thread and outside `store.lock`: on a keychain that asks to be
 /// unlocked, the question must not hold every window's site changes.
 async fn keychain(state: &Core, f: impl FnOnce(&Store) -> Result<()> + Send + 'static) -> Result<()> {
-    let dir = state.paths.config.clone();
-    blocking(move || f(&Store::new(&dir)?)).await
+    let paths = state.paths.clone();
+    blocking(move || f(&Store::at(&paths)?)).await
 }
 
 /// The saved sites, and how many entries of sites.json this build cannot read (they are kept
 /// as they are).
 pub async fn sites_read(state: &Core) -> Result<SiteList> {
-    let dir = state.paths.config.clone();
-    tokio::task::spawn_blocking(move || Store::new(&dir)?.load_sites())
+    let paths = state.paths.clone();
+    tokio::task::spawn_blocking(move || Store::at(&paths)?.load_sites())
         .await
         .map_err(|e| AppError::Msg(e.to_string()))?
 }
@@ -282,6 +282,10 @@ pub async fn site_save(
     // password given only to an encrypted channel never goes out over plain FTP.
     if password.is_none() && stored.is_some_and(|s| !site.keeps_secret_of(&s)) {
         password = Some(String::new());
+    }
+    // A portable copy saves no password (its connect asks): one given is not kept anywhere.
+    if state.paths.portable.is_some() && password.as_deref().is_some_and(|p| !p.is_empty()) {
+        password = None;
     }
     // 2. The keychain, outside the lock.
     let (mut wrote, mut forgot) = (false, false);
@@ -408,15 +412,24 @@ pub async fn connect(
     // The session's id first: the secret is remembered for masking under it (`logger::hide`).
     let id = new_id("sess", state);
     let (password, known) = {
-        let (dir, host) = (state.paths.config.clone(), state.host.clone());
+        let (paths, host) = (state.paths.clone(), state.host.clone());
         let site = site.clone();
         let owner = id.clone();
         let got = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>)> {
-            let store = store(&dir, &host)?;
+            let store = store(&paths, &host)?;
             // A key without a passphrase has nothing in the keychain.
             let key_site = site.protocol == Protocol::Sftp && !site.key_path.is_empty();
             let password = match password {
                 Some(p) => p,
+                // A portable copy saves no password: a login with a user name is asked for each
+                // time (an empty name is anonymous; a key's passphrase is asked when the key is
+                // locked).
+                None if paths.portable.is_some() => {
+                    if !key_site && !site.username.is_empty() {
+                        return Err(AppError::SecretUnavailable(crate::store::PORTABLE_ASKS.into()));
+                    }
+                    String::new()
+                }
                 // A secret saved as something else is never sent as this site's secret: a key's
                 // passphrase never goes to a server as a password. Not even read.
                 None if site.stored_secret() != site.wants_secret() => {
@@ -484,9 +497,9 @@ pub async fn connect(
         && state.upgrade_pins.load(Ordering::Relaxed)
         && crate::protocol::sftp::pin_needs_upgrade(&pin, &entry)
     {
-        let (dir, events, host, port) = (state.paths.config.clone(), state.host.clone(), site.host.clone(), site.port);
+        let (paths, events, host, port) = (state.paths.clone(), state.host.clone(), site.host.clone(), site.port);
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = store(&dir, &events).and_then(|s| s.upgrade_host(&host, port, &pin, &entry)) {
+            if let Err(e) = store(&paths, &events).and_then(|s| s.upgrade_host(&host, port, &pin, &entry)) {
                 log::warn!(target: "vibeftp", "Could not record the host key type for {host}: {e}");
             }
         });
@@ -911,7 +924,10 @@ pub fn on_exit(state: &Core) {
 /// week-old folders go whole, in whichever layout those versions wrote.
 pub fn sweep_old_copies(state: &Core) {
     sweep_old_in(&[edit_root(state)], false);
-    sweep_old_in(&[std::env::temp_dir().join("VibeFTP")], true);
+    // A portable copy leaves this PC's %TEMP% to the installed copy.
+    if state.paths.portable.is_none() {
+        sweep_old_in(&[std::env::temp_dir().join("VibeFTP")], true);
+    }
 }
 
 /// The sweep, on its roots. It walks real folders only: a root, host or session folder that is
@@ -1040,7 +1056,7 @@ fn plain_dir(m: &std::fs::Metadata) -> bool {
 /// with its key algorithm when this run saw it.
 pub fn trust_host_key(state: &Core, host: String, port: u16, fingerprint: String) -> Result<()> {
     let entry = crate::protocol::sftp::pin_entry(&fingerprint);
-    store(&state.paths.config, &state.host)?.remember_host(&host, port, &entry)
+    store(&state.paths, &state.host)?.remember_host(&host, port, &entry)
 }
 
 /// Pin the FTPS certificate the user was shown (`SHA256:…` of the server's certificate) for
@@ -1049,7 +1065,7 @@ pub fn trust_certificate(state: &Core, host: String, port: u16, fingerprint: Str
     if !fingerprint.starts_with("SHA256:") || fingerprint.contains(char::is_whitespace) {
         return Err(AppError::Msg("Not a certificate fingerprint".into()));
     }
-    store(&state.paths.config, &state.host)?.remember_cert(&host, port, &fingerprint)
+    store(&state.paths, &state.host)?.remember_cert(&host, port, &fingerprint)
 }
 
 /// Whether this host's key (`cert`: its FTPS certificate) was pinned in a kept copy of a damaged
@@ -1057,13 +1073,13 @@ pub fn trust_certificate(state: &Core, host: String, port: u16, fingerprint: Str
 /// trusted before. Other hosts get the usual prompt.
 pub fn pinned_before(state: &Core, host: String, port: u16, cert: bool) -> Result<Option<PinnedBefore>> {
     let key = if cert { format!("ftps:{host}:{port}") } else { format!("{host}:{port}") };
-    Ok(Store::new(&state.paths.config)?.pinned_before(&key))
+    Ok(Store::at(&state.paths)?.pinned_before(&key))
 }
 
 /// Every kept copy of a damaged sites.json or known_hosts.json, with its notice: each window
 /// tells about the ones it has not told about yet.
 pub fn set_aside_copies(state: &Core) -> Result<Vec<Kept>> {
-    Store::new(&state.paths.config)?.kept_copies()
+    Store::at(&state.paths)?.kept_copies()
 }
 
 // ---------- remote fs ----------

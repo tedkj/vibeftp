@@ -87,6 +87,10 @@ export component AppWindow inherits Window {
     in-out property <bool> bar-thick: true;
     // Look for updates a few seconds after start (the menu's switch; prefs.json remembers it).
     in-out property <bool> update-at-start: true;
+    // A portable copy (portable.rs): the top bar's chip and its tip, no update rows, no password
+    // saved (the password prompt has no Save, the site manager no password field).
+    in property <bool> portable;
+    in property <string> portable-tip;
     in property <string> transfer-detail;
     in property <string> speed: "—";
     in property <string> sparkline;
@@ -315,6 +319,8 @@ export component AppWindow inherits Window {
             update-version: root.update-version;
             update-at-start: root.update-at-start;
             updating: root.updating;
+            portable: root.portable;
+            portable-tip: root.portable-tip;
             inert: root.dialog-open;
             // Connect dials the site picked last, or opens the site manager.
             connect-clicked => { root.connect-clicked(); }
@@ -537,6 +543,7 @@ export component AppWindow inherits Window {
         f-user <=> root.sm-user;
         f-pass <=> root.sm-pass;
         f-has-password: root.sm-has-password;
+        portable: root.portable;
         f-clear-password: root.sm-clear-password;
         f-key <=> root.sm-key;
         f-mode <=> root.sm-mode;
@@ -607,6 +614,7 @@ export component AppWindow inherits Window {
         label: root.modal-label;
         typed <=> root.modal-typed;
         save <=> root.modal-save;
+        portable: root.portable;
         ok-text: root.modal-ok;
         danger: root.modal-danger;
         select-to: root.modal-select-to;

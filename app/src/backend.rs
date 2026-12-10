@@ -81,6 +81,10 @@ pub trait Backend {
     fn prefs(&self) -> Prefs;
     /// prefs found the file garbled (it is kept aside by the first save).
     fn prefs_broken(&self) -> bool;
+    /// How this copy runs: installed, or portable beside its exe (`portable::detect` in `main`).
+    fn mode(&self) -> crate::portable::Mode {
+        crate::portable::Mode::Installed
+    }
     /// Remember these (`fields`: the ones that changed); written off the UI thread.
     fn save_prefs(&self, prefs: Prefs, fields: u8);
     fn open_url(&self, url: String) -> Fut<()>;
@@ -100,11 +104,18 @@ pub struct CoreBackend {
     rt: tokio::runtime::Handle,
     prefs: Option<Store>,
     updater: Option<Arc<Updater>>,
+    mode: crate::portable::Mode,
 }
 
 impl CoreBackend {
     pub fn new(core: Arc<Core>, rt: tokio::runtime::Handle) -> Self {
-        CoreBackend { core, rt, prefs: None, updater: None }
+        CoreBackend { core, rt, prefs: None, updater: None, mode: crate::portable::Mode::Installed }
+    }
+
+    /// A portable copy (`main`'s `portable::detect`).
+    pub fn with_mode(mut self, mode: crate::portable::Mode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Updates come through this updater (without one, there are none).
@@ -246,6 +257,9 @@ impl Backend for CoreBackend {
     }
     fn prefs_broken(&self) -> bool {
         self.prefs.as_ref().is_some_and(|p| p.broken())
+    }
+    fn mode(&self) -> crate::portable::Mode {
+        self.mode.clone()
     }
     fn save_prefs(&self, prefs: Prefs, fields: u8) {
         if let Some(p) = &self.prefs {

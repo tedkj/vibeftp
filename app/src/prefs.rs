@@ -156,6 +156,8 @@ pub struct Store {
     /// Stopped (`stop`, at exit when `finish` gave up): nothing more is written but a write
     /// already inside `write_file` (whole or not at all).
     stopped: Arc<AtomicBool>,
+    /// A portable copy on a folder that cannot be written: the file is read, never written.
+    memory_only: bool,
 }
 
 /// How long the window waits at exit for the last prefs save (`finish`), as the family's apps.
@@ -163,7 +165,17 @@ pub const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Store {
     pub fn new(path: PathBuf) -> Store {
-        Store { path, pending: Default::default(), write: Default::default(), broken: Default::default(), stopped: Default::default() }
+        Store { path, pending: Default::default(), write: Default::default(), broken: Default::default(), stopped: Default::default(), memory_only: false }
+    }
+
+    /// A portable copy on a stick that cannot be written: the saved file is read, and changes
+    /// stay in the window (which keeps its own prefs) until it closes. Nothing is ever written.
+    pub fn memory_only(path: PathBuf) -> Store {
+        Store { memory_only: true, ..Store::new(path) }
+    }
+
+    pub fn is_memory_only(&self) -> bool {
+        self.memory_only
     }
 
     /// The prefs, defaults when the file is missing, garbled or cannot be read right now. Reads
@@ -206,6 +218,9 @@ impl Store {
             return;
         }
         let Some((p, fields)) = self.pending.lock().unwrap().take() else { return };
+        if self.memory_only {
+            return; // the window has them; nothing goes to disk
+        }
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let _ = std::fs::create_dir_all(&dir);
         // Across processes: another window's read-merge-write must not land between this one's

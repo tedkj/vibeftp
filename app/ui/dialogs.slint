@@ -34,6 +34,8 @@ export component ModalDialog {
     in property <string> label;
     in-out property <string> typed;
     in-out property <bool> save: true;
+    // A portable copy saves no password: no Save box.
+    in property <bool> portable;
     in property <string> ok-text: "OK";
     in property <bool> danger;
     // Prompt: select the text up to here (byte offset; the stem of a file name), or -1 for all.
@@ -152,7 +154,7 @@ export component ModalDialog {
                 }
             }
         }
-        if root.kind == 3: Checkbox {
+        if root.kind == 3 && !root.portable: Checkbox {
             text: "Save in keychain";
             checked <=> root.save;
         }

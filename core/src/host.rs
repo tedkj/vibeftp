@@ -43,4 +43,57 @@ pub struct Paths {
     pub local_data: PathBuf,
     /// The user's home folder, the local pane's default. `None` when the system has none.
     pub home: Option<PathBuf>,
+    /// A portable copy (run from a USB stick, or with a file named portable beside the exe): the
+    /// two folders above are in VibeFTP-data beside the exe. None for an installed copy.
+    pub portable: Option<Portable>,
+}
+
+/// What a portable copy does differently. It never saves a password: Windows' Credential
+/// Manager belongs to this user on this PC, not to the stick, so the window asks at each
+/// connect. A path on the copy's own drive is kept as `?:\rest`, so it follows the stick when
+/// it gets another letter on another PC.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Portable {
+    /// The exe's drive letter now (None when it has none, on a share).
+    pub drive: Option<char>,
+    /// The copy's folder cannot be written (a locked stick): sites and trusted servers are read,
+    /// changes are kept in memory until the window closes, and nothing is written.
+    pub read_only: bool,
+}
+
+/// What `?:\` stands for in a kept path: the portable copy's own drive. `?` is never a drive
+/// letter, so a kept path cannot be mistaken for a real one.
+const SAME_DRIVE: &str = "?:\\";
+
+impl Portable {
+    /// A path as it is kept: one on the copy's own drive as `?:\rest`, any other as typed.
+    pub fn keep(&self, path: &str) -> String {
+        let b = path.as_bytes();
+        match self.drive {
+            Some(d) if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && (b[0] as char).eq_ignore_ascii_case(&d) => {
+                format!("{SAME_DRIVE}{}", &path[3..])
+            }
+            _ => path.to_string(),
+        }
+    }
+
+    /// A kept path as it is now: `?:\rest` on the copy's drive (left as kept when the copy has no
+    /// drive letter), any other as it was typed.
+    pub fn resolve(&self, kept: &str) -> String {
+        match (kept.strip_prefix(SAME_DRIVE), self.drive) {
+            (Some(rest), Some(d)) => format!("{d}:\\{rest}"),
+            _ => kept.to_string(),
+        }
+    }
+
+    /// Every local path a site keeps (its key file, its local folder, the last local folder and
+    /// the bookmarks' local folders), through `f`.
+    pub fn site_paths(site: &mut crate::types::Site, f: impl Fn(&str) -> String) {
+        for p in [&mut site.key_path, &mut site.local_path, &mut site.last_local] {
+            *p = f(p);
+        }
+        for b in &mut site.bookmarks {
+            b.local = f(&b.local);
+        }
+    }
 }

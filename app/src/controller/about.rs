@@ -70,10 +70,11 @@ fn fetch_within(fetch: Fetcher<str, Fetched>, path: String, deadline: Duration) 
 }
 
 impl App {
-    /// About's version line: VibeFTP installs per user only (no portable mode).
+    /// About's version line: installed for this user, or a portable copy.
     pub(crate) fn about_line(&self) -> String {
         let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-        format!("version {} · {bits} · installed for you", crate::VERSION)
+        let how = if self.backend.mode().portable() { "portable" } else { "installed for you" };
+        format!("version {} · {bits} · {how}", crate::VERSION)
     }
 
     /// "Check this install": one at a time, on a worker (it reads the files and may go online);
@@ -93,9 +94,9 @@ impl App {
         self.st.borrow_mut().check_rx = Some(rx);
         ui.set_checking(true);
         let (inspect, fetch, release) = (self.check.inspect.clone(), self.check.fetch.clone(), self.check.release.clone());
-        // Installed: VibeFTP has no portable copy, so the uninstaller is always compared too, and
-        // the command line wherever the release list names it.
-        let installed = true;
+        // Installed: the uninstaller is compared too, and the command line wherever the release
+        // list names it. A portable copy has its exe alone to compare.
+        let installed = !self.backend.mode().portable();
         std::thread::spawn(move || {
             let local = inspect(&installed);
             // The exe updated or replaced under this one while it ran: nothing to compare.

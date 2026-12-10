@@ -33,6 +33,8 @@ export component SiteManager {
     in-out property <string> f-user;
     in-out property <string> f-pass;
     in property <bool> f-has-password;
+    // A portable copy saves no password: no password field (the connect asks).
+    in property <bool> portable;
     in property <bool> f-clear-password;
     in-out property <string> f-key;
     in-out property <int> f-mode;        // 0 passive, 1 active
@@ -229,7 +231,7 @@ export component SiteManager {
                         Label { text: "Username"; }
                         Field { inert: !root.top; a11y-name: "Username"; accepted => { root.submit(); } placeholder: root.f-protocol == 0 ? "" : "empty = anonymous"; mono: true; text <=> root.f-user; edited => { root.edited(); } }
                     }
-                    HorizontalLayout {
+                    if !root.portable: HorizontalLayout {
                         spacing: 12px;
                         Label { text: root.f-protocol == 0 && root.f-key != "" ? "Passphrase" : "Password"; }
                         Field { inert: !root.top; accepted => { root.submit(); }

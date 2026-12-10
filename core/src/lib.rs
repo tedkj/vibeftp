@@ -11,5 +11,5 @@ pub mod session;
 pub mod store;
 pub mod types;
 
-pub use host::{Event, Host, Paths};
+pub use host::{Event, Host, Paths, Portable};
 pub use ops::Core;

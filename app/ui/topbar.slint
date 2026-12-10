@@ -2,7 +2,7 @@
 // tiles in the thick mode, and the actions. Sites are picked in the site manager.
 
 import {
-    Theme, Type, Icons, Icon, Chamfer, Mark, Button, ButtonKind, IconButton, MenuEntry, Menu, ProgressBar
+    Theme, Type, Icons, Icon, Chamfer, Mark, Button, ButtonKind, IconButton, MenuEntry, Menu, ProgressBar, TipArea
 } from "@vibeware";
 import { EditRow, BookmarkRow } from "types.slint";
 
@@ -57,6 +57,36 @@ component PopupRow inherits Rectangle {
     }
 }
 
+// "Portable": the copy runs from a stick, its files beside the exe (VibeRepos').
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <string> tooltip;
+    height: 22px;
+    width: lay.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.tooltip;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        stroke: Theme.line-strong;
+        cut: 5px;
+    }
+    lay := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    TipArea { tooltip: root.tooltip; }
+}
+
 export component TopBar inherits Rectangle {
     in property <bool> thick;
     in property <string> title;
@@ -78,6 +108,9 @@ export component TopBar inherits Rectangle {
     in property <string> update-version;
     in property <bool> update-at-start;
     in property <bool> updating;
+    // A portable copy: the chip, and no update rows in the menu (it has no updates).
+    in property <bool> portable;
+    in property <string> portable-tip;
     // A dialog is open: nothing here takes the keyboard.
     in property <bool> inert;
 
@@ -161,6 +194,12 @@ export component TopBar inherits Rectangle {
         }
 
         Rectangle { horizontal-stretch: 1; }
+
+        // The connection text gives way first, so the chip fits at the narrowest width too.
+        if root.portable: VerticalLayout {
+            alignment: center;
+            Badge { text: "Portable"; tooltip: root.portable-tip; }
+        }
 
         // Live tiles (thick only, and only when the window has room for them).
         if root.thick && root.roomy: HorizontalLayout {
@@ -261,7 +300,14 @@ export component TopBar inherits Rectangle {
         x: root.width - self.width - 10px;
         y: root.height;
         menu-width: 260px;
-        entries: [
+        // A portable copy has no update rows: About comes right after the separator.
+        entries: root.portable ? [
+            { label: root.thick ? "Compact bar" : "Status bar", icon: root.thick ? Icons.bar-thin : Icons.bar-thick },
+            { label: Theme.dark ? "Light theme" : "Dark theme", icon: Icons.theme },
+            { label: root.log ? "Hide protocol log" : "Protocol log", icon: Icons.terminal },
+            { separator: true },
+            { label: "About VibeFTP", icon: Icons.info },
+        ] : [
             { label: root.thick ? "Compact bar" : "Status bar", icon: root.thick ? Icons.bar-thin : Icons.bar-thick },
             { label: Theme.dark ? "Light theme" : "Dark theme", icon: Icons.theme },
             { label: root.log ? "Hide protocol log" : "Protocol log", icon: Icons.terminal },
@@ -274,9 +320,13 @@ export component TopBar inherits Rectangle {
             if (i == 0) { root.toggle-bar(); }
             if (i == 1) { root.toggle-theme(); }
             if (i == 2) { root.toggle-log(); }
-            if (i == 4) { root.check-updates(); }
-            if (i == 5) { root.toggle-update-at-start(); }
-            if (i == 6) { root.about(); }
+            if (root.portable) {
+                if (i == 4) { root.about(); }
+            } else {
+                if (i == 4) { root.check-updates(); }
+                if (i == 5) { root.toggle-update-at-start(); }
+                if (i == 6) { root.about(); }
+            }
         }
     }
 

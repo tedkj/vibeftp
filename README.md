@@ -145,7 +145,26 @@ left in it, downloaded updates
 reinstall finds it where it was: sites, known hosts and preferences in
 `%APPDATA%\com.tedkj.vibeftp`, edit copies and the command line's records and runs in
 `%LOCALAPPDATA%\com.tedkj.vibeftp`, and saved passwords in Windows Credential Manager. Delete
-those yourself to remove everything.
+those yourself to remove everything. A `VibeFTP-data` folder beside the exe stays too, and the
+uninstaller says where it is.
+
+There is a portable copy too, `VibeFTP_<version>_x64-portable.zip`, on the same release page: the
+same two signed exes with a file named `portable` beside them, and no installer. Unzip it anywhere
+and start `VibeFTP.exe`; it keeps what it saves in `VibeFTP-data` next to the exe. Its SHA-256 is
+in `SHA256SUMS.txt` as well.
+
+Run from a USB stick (or with a file named `portable` next to the exe), VibeFTP keeps its sites,
+known hosts and preferences in `VibeFTP-data\config` beside the exe, and edit copies and the
+command line's records in `VibeFTP-data\local`, instead of in your profile. A portable copy saves
+no passwords: Windows Credential Manager belongs to this Windows user on this PC, not to the stick,
+so VibeFTP asks for the password at each connect (the command line answers `secret_missing`). The
+pinned host keys and certificates travel with the stick. A local folder or key file on the stick's
+own drive is kept as `?:\...`, so it is found again when the stick gets another letter; paths on
+other drives stay as typed. A portable copy does not update itself: get the new zip from the release
+page. Nothing goes to the PC's profile or registry, but Windows still records that a program ran
+(Prefetch, recent-programs lists), the folders its file dialogs opened, and an allow rule for that
+exe if you answer its firewall question for active FTP. A stick that cannot be written keeps the
+sites and settings it has, and changes last until VibeFTP closes.
 
 ## Building from source
 

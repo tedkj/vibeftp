@@ -826,6 +826,10 @@ pub struct Services {
     /// Why nothing but help and version may run (a dev-hooks build without a dev home, or whose
     /// keychain could not be redirected): its state word.
     pub refusal: Option<&'static str>,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder: its `VibeFTP-data` is made right before the first write.
+    pub portable: Option<PathBuf>,
     /// Only sites whose host is a loopback address (a dev-hooks build: a live check never contacts
     /// a real server).
     pub loopback_only: bool,
@@ -863,6 +867,8 @@ impl Services {
             paths: f.paths,
             dev_home: f.dev_home,
             refusal: f.refusal,
+            also: f.also,
+            portable: f.portable,
             loopback_only: cfg!(feature = "dev-hooks"),
             engine: Box::new(|p| RealEngine::new(p).map(|e| Box::new(e) as Box<dyn Engine>)),
             probe: Box::new(guard::probe),
@@ -879,9 +885,9 @@ impl Services {
         }
     }
 
-    /// The app's own folders (and the dev home).
+    /// The app's own folders (and the dev home), and the other place the window's folders could be.
     pub(crate) fn own(&self) -> Vec<PathBuf> {
-        [self.paths.config.clone(), self.paths.local_data.clone()].into_iter().chain(self.dev_home.clone()).filter(|p| !p.as_os_str().is_empty()).collect()
+        [self.paths.config.clone(), self.paths.local_data.clone()].into_iter().chain(self.dev_home.clone()).chain(self.also.iter().cloned()).filter(|p| !p.as_os_str().is_empty()).collect()
     }
 
     /// Whether a judged path is inside one of the own folders that are NOT on this PC (a profile
@@ -916,10 +922,16 @@ pub struct Folders {
     pub paths: vibeftp_core::Paths,
     pub dev_home: Option<PathBuf>,
     pub refusal: Option<&'static str>,
+    /// The other place the window's folders could be (installed or portable): never written into.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder.
+    pub portable: Option<PathBuf>,
 }
 
-/// The app's own folders, as the window has them but fetched without Windows checking that they
-/// are there (`host::paths_unverified`). In a dev-hooks build (live checks, never shipped) every
+/// The app's own folders, as the window has them: the profile's, fetched without Windows checking
+/// that they are there (`host::paths_unverified`), or a portable copy's beside the exe (a
+/// `portable` file there, or a removable disk: `portable::has_marker`, `portable::on_removable`,
+/// decided without the window's `detect`, which writes a probe file). In a dev-hooks build (live checks, never shipped) every
 /// command but help and version needs VIBEFTP_DEV_HOME: sites, pins, the command line's records and
 /// the keychain all come from there (the keychain from plain files in `<home>\keychain`, read-only,
 /// through vibeftp-core's dev keychain), so a live run never reads the real saved sites or secrets.
@@ -928,15 +940,25 @@ pub fn folders() -> Folders {
     #[cfg(feature = "dev-hooks")]
     {
         let Some(home) = std::env::var_os("VIBEFTP_DEV_HOME").map(PathBuf::from).filter(|h| h.is_absolute()) else {
-            return Folders { paths: vibeftp_core::Paths { config: PathBuf::new(), local_data: PathBuf::new(), home: None }, dev_home: None, refusal: Some("dev_home_missing") };
+            return Folders { paths: vibeftp_core::Paths { config: PathBuf::new(), local_data: PathBuf::new(), home: None, portable: None }, dev_home: None, refusal: Some("dev_home_missing"), also: Vec::new(), portable: None };
         };
         vibeftp_core::store::use_keychain_service("VibeFTP-dev");
         let redirected = vibeftp_core::store::use_file_keychain(&home.join("keychain"));
-        let paths = vibeftp_core::Paths { config: home.join("config"), local_data: home.join("data"), home: None };
-        Folders { paths, dev_home: Some(home), refusal: (!redirected).then_some("dev_home_missing") }
+        let paths = vibeftp_core::Paths { config: home.join("config"), local_data: home.join("data"), home: None, portable: None };
+        Folders { paths, dev_home: Some(home), refusal: (!redirected).then_some("dev_home_missing"), also: Vec::new(), portable: None }
     }
     #[cfg(not(feature = "dev-hooks"))]
-    Folders { paths: crate::host::paths_unverified(), dev_home: None, refusal: None }
+    {
+        let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
+        let installed = crate::host::paths_unverified();
+        let dir = exe.parent().map(Path::to_path_buf);
+        let portable = dir.as_deref().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(Path::to_path_buf);
+        let beside = dir.as_deref().map(|d| crate::portable::paths(d, false));
+        match portable {
+            Some(d) => Folders { paths: crate::portable::paths(&d, false), also: vec![installed.config, installed.local_data], portable: Some(d), dev_home: None, refusal: None },
+            None => Folders { paths: installed, also: beside.map(|b| vec![b.config, b.local_data]).unwrap_or_default(), portable: None, dev_home: None, refusal: None },
+        }
+    }
 }
 
 // ---------- running ----------
@@ -1194,6 +1216,14 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
     // kept on a server (the settings) does not stop the runs, which never read it.
     if matches!(l, Line::Start(_) | Line::Detached { .. } | Line::Status(_) | Line::Stop(_) | Line::Runs(_)) && off_pc.contains(&svc.paths.local_data) {
         return Outcome::fail(Failure::refused("VibeFTP's local data folder is not on this PC (a profile kept on a server), so no background run was looked at or started.", PROFILE_OFF_PC).with_path(&svc.paths.local_data));
+    }
+    // A fresh portable copy whose window never ran has no VibeFTP-data yet: it is made right before
+    // a command that may write (a record, a plan, a site, a background run). A failure is left to
+    // the writer, which then refuses in its own words (a write-protected stick).
+    if let Some(dir) = &svc.portable
+        && !matches!(l, Line::Core | Line::Sites { .. } | Line::History | Line::Status(_) | Line::Stop(_) | Line::Runs(_))
+    {
+        let _ = crate::portable::make_data_root(dir);
     }
     let done = |r: Result<J, Failure>| match r {
         Ok(j) => Outcome::ok(j),
@@ -1715,6 +1745,8 @@ pub(crate) fn connect_failure(e: Fail, svc: &Services, cool: &guard::OwnFolder, 
     // owner's direction, 2026-11-25: busy servers and the window's own connections holding slots
     // must not rest a site for 30 minutes). A host key or certificate refused never got that far.
     match &e {
+        // A portable copy saves no password at all: its window asks at each connect.
+        AppError::SecretUnavailable(_) if svc.portable.is_some() => window("A portable copy of VibeFTP does not save passwords; VibeFTP's window asks for it, so nothing was sent.", "secret_missing"),
         AppError::SecretUnavailable(_) | AppError::Keyring(_) => window("The site's saved password or passphrase is not in Windows' Credential Manager (or could not be read); VibeFTP's window asks for it, so nothing was sent.", "secret_missing"),
         AppError::Key(_) if !saved.has_password => window("The site's SSH key could not be opened without a passphrase, and none is saved; VibeFTP's window asks for it.", "passphrase_missing"),
         AppError::HostKeyUnknown { fingerprint, .. } => window("The server's SSH host key is not one VibeFTP's window trusted; the window shows it to the person, so nothing was sent.", "host_key_unknown").with_items(vec![obj! { "offered" => fingerprint.as_str() }]),

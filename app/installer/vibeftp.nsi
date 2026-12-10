@@ -435,7 +435,9 @@ Var Lost
 
 ; Sites, known hosts and preferences (%APPDATA%\com.tedkj.vibeftp), saved passwords and the
 ; command line's own records (%LOCALAPPDATA%\com.tedkj.vibeftp\cli) stay: a reinstall finds them
-; where they were. Downloaded updates go.
+; where they were. Downloaded updates go. An install on a removable disk runs portable
+; (portable.rs), so its sites, trusted servers and settings are in ${NAME}-data beside the exe:
+; they stay too, and the uninstaller says where.
 Section "Uninstall"
   ; The check is the act: each exe and old copy is held (nothing can start it from then on) and
   ; marked for deletion; only when all six are held and marked are the handles closed, which
@@ -528,4 +530,8 @@ Section "Uninstall"
   RMDir /r "$LOCALAPPDATA\com.tedkj.vibeftp\update"
   Delete "$LOCALAPPDATA\com.tedkj.vibeftp\update-failed.txt"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ${If} ${FileExists} "$INSTDIR\${NAME}-data\*.*"
+    DetailPrint "Your sites, trusted servers and settings were kept in $INSTDIR\${NAME}-data."
+    MessageBox MB_OK|MB_ICONINFORMATION "${NAME} is uninstalled. Your sites, trusted servers and settings were kept in $INSTDIR\${NAME}-data. Delete that folder only if you no longer need them." /SD IDOK
+  ${EndIf}
 SectionEnd

@@ -25,13 +25,14 @@
 //! - Writes go to this process's own temp file, synced, then renamed over the target.
 
 use crate::error::{AppError, Result};
-use crate::host::{Event, Host};
+use crate::host::{Event, Host, Paths, Portable};
 use crate::types::{millis, Kept, PinnedBefore, Site, SiteList};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const SITES: &str = "sites.json";
@@ -39,6 +40,12 @@ const HOSTS: &str = "known_hosts.json";
 const LOCK: &str = "store.lock";
 
 static SERVICE: OnceLock<String> = OnceLock::new();
+
+/// Why a portable copy has no saved password (`Paths::portable`).
+pub const PORTABLE_NO_PASSWORDS: &str = "A portable copy of VibeFTP does not save passwords";
+
+/// A portable copy's connect that needs a password (`AppError::SecretUnavailable`'s why).
+pub const PORTABLE_ASKS: &str = "this portable copy does not save passwords";
 
 /// The keychain's service name for saved passwords ("VibeFTP"). A development build pointed at a
 /// test profile sets its own before anything is saved, so it never touches the real entries.
@@ -208,6 +215,31 @@ thread_local! {
     static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A read-only portable copy's changes, by file: what its window saved, read back instead of the
+/// file until it closes. Nothing here is ever written to disk.
+static MEMORY: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
+
+/// One change at a time on a read-only portable copy's files in memory (it has no lock file to
+/// take), nested on one thread as `locked` is.
+static MEMORY_TURN: Mutex<()> = Mutex::new(());
+
+fn in_memory<T>(dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let key = lock_key(dir);
+    if HELD.with(|h| h.borrow().contains(&key)) {
+        return f();
+    }
+    let _turn = MEMORY_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    HELD.with(|h| h.borrow_mut().push(key.clone()));
+    let r = f();
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if let Some(i) = h.iter().rposition(|d| *d == key) {
+            h.remove(i);
+        }
+    });
+    r
+}
+
 /// Run `f` holding `store.lock` in `dir` (a lock across processes, released when `f` returns).
 /// Nested on the same thread it runs `f` under the lock already held. prefs.json, next to
 /// sites.json, takes the same lock for its read-modify-write.
@@ -346,6 +378,9 @@ pub struct Store {
     dir: PathBuf,
     /// Where a file set aside is reported (a notice the user dismisses), besides the log.
     host: Option<Arc<dyn Host>>,
+    /// A portable copy's (`Paths::portable`): no password saved, paths on its drive kept as
+    /// `?:\`, and on a folder that cannot be written, changes kept in memory.
+    portable: Option<Portable>,
 }
 
 /// The sites a change starts from (inside `transact`).
@@ -395,7 +430,43 @@ impl Store {
     /// `dir`: the app config folder (`Paths::config`).
     pub fn new(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        Ok(Store { dir: dir.to_path_buf(), host: None })
+        Ok(Store { dir: dir.to_path_buf(), host: None, portable: None })
+    }
+
+    /// The store of these folders. An installed copy's config folder is made now (`new`); a
+    /// portable copy's only by its first write, so a copy that only reads leaves nothing behind.
+    pub fn at(paths: &Paths) -> Result<Self> {
+        match &paths.portable {
+            None => Self::new(&paths.config),
+            Some(p) => Ok(Store { dir: paths.config.clone(), host: None, portable: Some(p.clone()) }),
+        }
+    }
+
+    /// A portable copy on a folder that cannot be written: changes go to memory, never to disk.
+    fn in_memory(&self) -> bool {
+        self.portable.as_ref().is_some_and(|p| p.read_only)
+    }
+
+    /// A JSON file of this store: what this window changed in memory (a read-only portable copy),
+    /// else the file.
+    fn read(&self, path: &Path) -> Result<Read> {
+        if self.in_memory()
+            && let Some(body) = MEMORY.lock().unwrap().get(path)
+        {
+            return Ok(classify(body.as_bytes()));
+        }
+        read_json(path)
+    }
+
+    /// A site as this copy uses it: its local paths on the stick's own drive resolved.
+    fn split(&self, v: Value, path: &Path) -> Result<(Vec<Site>, Vec<Value>)> {
+        let (mut sites, kept) = split_sites(v, path)?;
+        if let Some(p) = &self.portable {
+            for s in &mut sites {
+                Portable::site_paths(s, |x| p.resolve(x));
+            }
+        }
+        Ok((sites, kept))
     }
 
     /// Report files set aside to `host` too (`Event::Notice`), not only to the log.
@@ -407,6 +478,12 @@ impl Store {
     /// Run a load-modify-save holding the lock across processes (released when it returns).
     /// Nested on one thread, the lock is taken once.
     pub fn transact<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.in_memory() {
+            return in_memory(&self.dir, f);
+        }
+        if self.portable.is_some() {
+            fs::create_dir_all(&self.dir)?; // a portable copy's first write makes its folder
+        }
         locked(&self.dir, f)
     }
 
@@ -448,7 +525,8 @@ impl Store {
     /// first change keeps it aside. A file that is not a list is `AppError::Unreadable`.
     pub fn load_sites(&self) -> Result<SiteList> {
         let p = self.dir.join(SITES);
-        if absent(&p) {
+        // (A portable copy's folder that is not there yet holds no temp file either.)
+        if absent(&p) && self.dir.is_dir() {
             // Looked again under the lock: another window's first save may have landed while
             // this one waited, and a stale temp file must never go over it.
             self.transact(|| {
@@ -458,10 +536,10 @@ impl Store {
                 Ok(())
             })?;
         }
-        match read_json(&p)? {
+        match self.read(&p)? {
             Read::Missing => Ok(SiteList::default()),
             Read::Value(v) => {
-                let (sites, kept) = split_sites(v, &p)?;
+                let (sites, kept) = self.split(v, &p)?;
                 if !kept.is_empty() {
                     log::warn!(
                         target: "vibeftp",
@@ -486,7 +564,7 @@ impl Store {
         Ok(match self.read_sites_locked()? {
             Read::Missing => ForChange { sites: vec![], kept: vec![], set_aside: None },
             Read::Value(v) => {
-                let (sites, kept) = split_sites(v, &p)?;
+                let (sites, kept) = self.split(v, &p)?;
                 ForChange { sites, kept, set_aside: None }
             }
             Read::Damaged(_) => {
@@ -502,7 +580,7 @@ impl Store {
     pub fn sites_if_sound(&self) -> Result<Option<ForChange>> {
         Ok(match self.read_sites_locked()? {
             Read::Value(v @ Value::Array(_)) => {
-                let (sites, kept) = split_sites(v, &self.dir.join(SITES))?;
+                let (sites, kept) = self.split(v, &self.dir.join(SITES))?;
                 Some(ForChange { sites, kept, set_aside: None })
             }
             _ => None,
@@ -515,7 +593,7 @@ impl Store {
         if absent(&p) {
             self.recover_tmp();
         }
-        read_json(&p)
+        self.read(&p)
     }
 
     /// A crash between the first temp write and its rename leaves the data in a temp file: the
@@ -548,7 +626,19 @@ impl Store {
             Site(&'a Site),
             Kept(&'a Value),
         }
-        let all: Vec<Item> = c.sites.iter().map(Item::Site).chain(c.kept.iter().map(Item::Kept)).collect();
+        // A portable copy keeps the paths on its own drive as ?:\ (they follow the stick).
+        let kept_paths: Vec<Site>;
+        let sites = match &self.portable {
+            Some(p) => {
+                kept_paths = c.sites.iter().cloned().map(|mut s| {
+                    Portable::site_paths(&mut s, |x| p.keep(x));
+                    s
+                }).collect();
+                &kept_paths
+            }
+            None => &c.sites,
+        };
+        let all: Vec<Item> = sites.iter().map(Item::Site).chain(c.kept.iter().map(Item::Kept)).collect();
         self.write_atomic(SITES, &serde_json::to_string_pretty(&all)?)
     }
 
@@ -558,6 +648,10 @@ impl Store {
     fn write_atomic(&self, name: &str, body: &str) -> Result<()> {
         use std::io::Write;
         let target = self.dir.join(name);
+        if self.in_memory() {
+            MEMORY.lock().unwrap().insert(target, body.to_string());
+            return Ok(());
+        }
         let tmp = self.dir.join(format!("{name}.{}.tmp", std::process::id()));
         let written = (|| -> std::io::Result<()> {
             let mut f = fs::File::create(&tmp)?;
@@ -591,7 +685,7 @@ impl Store {
     /// pins reads as none, is left as it is, and the user is told.
     fn load_hosts(&self) -> Result<Map<String, Value>> {
         let p = self.dir.join(HOSTS);
-        match read_json(&p)? {
+        match self.read(&p)? {
             Read::Missing => Ok(Map::new()),
             Read::Value(Value::Object(m)) => Ok(m),
             Read::Value(_) => {
@@ -603,7 +697,7 @@ impl Store {
             }
             Read::Damaged(_) => self.transact(|| {
                 // Another process may have set it aside (or mended it) meanwhile.
-                Ok(match read_json(&p)? {
+                Ok(match self.read(&p)? {
                     Read::Damaged(_) => {
                         self.keep_aside(HOSTS)?;
                         Map::new()
@@ -625,7 +719,7 @@ impl Store {
     /// it but one set aside in the last 30 days holds no readable key at all, any server may
     /// have been in that one: `named: false`, the prompt's general line.
     pub fn pinned_before(&self, key: &str) -> Option<PinnedBefore> {
-        if let Ok(Read::Value(Value::Object(m))) = read_json(&self.dir.join(HOSTS))
+        if let Ok(Read::Value(Value::Object(m))) = self.read(&self.dir.join(HOSTS))
             && m.contains_key(key)
         {
             return None; // trusted again since
@@ -652,7 +746,7 @@ impl Store {
     fn change_hosts(&self, f: impl FnOnce(&mut Map<String, Value>) -> Result<bool>) -> Result<()> {
         let p = self.dir.join(HOSTS);
         self.transact(|| {
-            let mut hosts = match read_json(&p)? {
+            let mut hosts = match self.read(&p)? {
                 Read::Missing => Map::new(),
                 Read::Value(Value::Object(m)) => m,
                 Read::Value(_) => return Err(unreadable(&p, PINS_LOCKED)),
@@ -719,6 +813,9 @@ impl Store {
     /// `Ok(None)`: nothing stored. A keychain that cannot be read is an error, never "no
     /// password": an empty one would go to the server as a failed login.
     pub fn get_password(&self, site_id: &str) -> Result<Option<String>> {
+        if self.portable.is_some() {
+            return Ok(None); // a portable copy never reads Credential Manager: the window asks
+        }
         match keyring::Entry::new(service(), site_id).and_then(|e| e.get_password()) {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -730,12 +827,18 @@ impl Store {
     }
 
     pub fn set_password(&self, site_id: &str, password: &str) -> Result<()> {
+        if self.portable.is_some() {
+            return Err(AppError::Msg(format!("{PORTABLE_NO_PASSWORDS}; VibeFTP asks for it when you connect")));
+        }
         keyring::Entry::new(service(), site_id)?.set_password(password)?;
         Ok(())
     }
 
     /// Nothing stored counts as removed; a store that refuses to delete does not.
     pub fn delete_password(&self, site_id: &str) -> Result<()> {
+        if self.portable.is_some() {
+            return Ok(()); // nothing of a portable copy's is in Credential Manager
+        }
         match keyring::Entry::new(service(), site_id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.into()),
