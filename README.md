@@ -129,7 +129,7 @@ either one is still running. The installer, both exes and the uninstaller are co
 installer's SHA-256 with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\VibeFTP_0.3.5_x64-setup.exe
+Get-FileHash .\VibeFTP_0.3.6_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
