@@ -2339,6 +2339,8 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
     } else {
         cli::pick(&saved.sites, a.site.as_deref().unwrap_or(""), "site")?.clone()
     };
+    // The entry as it is stored now (an edit's), for its cool-down.
+    let stored = (a.what == "edit").then(|| s.clone());
     let before = (format!("{:?}", s.protocol), s.host.clone(), s.port, s.username.clone());
     if let Some(v) = field("--name") {
         s.name = v;
@@ -2392,7 +2394,17 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
     if repointed {
         s.extra.remove(AGENTS_FIELD);
     }
-    let kept = engine.site_save(s, password, deadline).map_err(save_failure)?;
+    // A save of the command line's own never lifts a cool-down (only the person's save in the
+    // window does): an edit carries it over to the entry it saves, with its first time.
+    let rest = match &stored {
+        Some(was) => cli::hold_cooldown(svc, was, a.site.as_deref().unwrap_or(""))?,
+        None => None,
+    };
+    let kept = engine.site_save(s, password, deadline);
+    if let (Some(rest), Ok(k)) = (rest, &kept) {
+        rest.saved(k);
+    }
+    let kept = kept.map_err(save_failure)?;
     let summary = format!("{} the site {}{}.", if a.what == "add" { "Added" } else { "Saved" }, cli::label(&kept), match (repointed, a.password_stdin, closed) {
         (false, ..) | (true, true, false) => "",
         (true, false, false) => "; its saved password was forgotten, since it now names another server or user",
