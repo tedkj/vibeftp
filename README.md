@@ -162,7 +162,7 @@ The app is then at `target\release\vibeftp-native.exe` and its command line at
 shows the design system's kitchen sink.
 
 The test suites are kept out of this repository. Comments in the code that name a file under
-`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+`tests/` refer to them. Mentions of SPEC or DECISIONS in comments
 point to the author's own notes, which are not published.
 
 `cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that

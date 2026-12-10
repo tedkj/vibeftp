@@ -33,7 +33,7 @@ pub struct Ctx {
     /// `restart` is set when the attempt replaced an existing destination from zero: on an
     /// upload, a server that keeps the old file until completion makes resuming unsafe, so
     /// such a file is sent again from the start; on a download, the attempt started over what
-    /// an earlier one had landed, so its bytes are no progress (review RVA1).
+    /// an earlier one had landed, so its bytes are no progress.
     pub inflight: Arc<Mutex<Option<(String, u64, bool)>>>,
     /// (path, reason) of what could not be transferred and was left out (reported at the end).
     pub skipped: Arc<Mutex<Vec<(String, String)>>>,
@@ -49,14 +49,14 @@ pub struct Ctx {
     /// finds them existing and must still know they were its own.
     pub created: Arc<Mutex<HashSet<String>>>,
     /// What this transfer's folder walk has listed so far: a rerun after a dropped link goes on
-    /// counting from it, so the whole transfer is held to `WALK_BOUNDS` (RF1-1).
+    /// counting from it, so the whole transfer is held to `WALK_BOUNDS`.
     pub walked: Arc<Tally>,
     /// The server's address the Mark of the Web of every file this transfer downloads names
     /// (`host_url`; empty: none, the mark then says only where it came from by zone).
     pub host_url: String,
     /// The part file of an overwrite whose link died, kept for the rerun to continue
     /// (`Remote::download_over`). It goes with the transfer: the last clone of this context
-    /// dropped drops it, and so removes it (review RVA1, RVA7).
+    /// dropped drops it, and so removes it.
     pub part: Arc<Mutex<Option<PartFile>>>,
 }
 
@@ -111,7 +111,7 @@ impl Ctx {
     }
 
     /// A download starts writing `key` at `offset`: from here on a rerun continues it. Started
-    /// from zero over bytes an earlier attempt had landed in it, it is a restart (review RVA1).
+    /// from zero over bytes an earlier attempt had landed in it, it is a restart.
     pub(crate) fn begin(&self, key: String, offset: u64) {
         let mut i = self.inflight.lock().unwrap();
         let restart = offset == 0 && i.as_ref().is_some_and(|(k, n, _)| *k == key && *n > 0);
@@ -119,8 +119,8 @@ impl Ctx {
     }
 
     /// The part file kept for `path` by an attempt whose link died. One kept for another file
-    /// stays where it is: it goes with the transfer, or is continued when its own file comes
-    /// (review RVA2-2).
+    /// stays where it is: it goes with the transfer, or is continued when its own file
+    /// comes.
     fn take_part(&self, path: &Path) -> Option<PartFile> {
         let mut kept = self.part.lock().unwrap();
         if kept.as_ref().is_some_and(|p| p.path == path) { kept.take() } else { None }
@@ -211,7 +211,7 @@ impl Ctx {
         let mut policy = forced.unwrap_or_else(|| self.effective(key));
         // A destination with neither a size nor a date (a row this session's own write left in
         // the listing cache, a listing without facts) says nothing a resume could continue or
-        // call complete: the user is asked (review R2-5).
+        // call complete: the user is asked.
         if policy == Policy::Ask || (policy == Policy::Resume && dst == (0, 0)) {
             policy = self.ask_user(key, remote, src, dst).await?;
         }
@@ -238,7 +238,7 @@ impl Ctx {
 
 pub const CHUNK: usize = 256 * 1024;
 
-/// What one folder listing from a server may hold (IN-VibeFTP-1, -2). Past any bound the
+/// What one folder listing from a server may hold. Past any bound the
 /// listing fails with a reason; it is never shown as complete. `line`: one LIST/MLSD line, or one
 /// SFTP name; `bytes`: the FTP data stream, or the SFTP names and long names together; `memory`:
 /// what the rows take to hold once read (each row's name and its path, which repeats the folder's,
@@ -302,7 +302,7 @@ impl ListBounds {
 }
 
 /// What one recursive walk over a server's folders may cover in all: a folder download or a
-/// recursive delete (RINF-1). `LIST_BOUNDS` holds one listing; a walk keeps one listing open per
+/// recursive delete. `LIST_BOUNDS` holds one listing; a walk keeps one listing open per
 /// level below it and remembers rows as it goes, so nesting multiplied the bound. Past any of
 /// these the walk stops with a sentence that says what was done and what was not; it is never
 /// reported as complete.
@@ -329,7 +329,7 @@ enum WalkOf {
 }
 
 /// What the walks of one action (a transfer, a delete) have counted so far, all its attempts
-/// together (RF1-1, RF1-2): a rerun or a retry starts a new `Walk` on the same `Tally`.
+/// together: a rerun or a retry starts a new `Walk` on the same `Tally`.
 #[derive(Debug, Default)]
 pub struct Tally {
     entries: AtomicUsize,
@@ -449,12 +449,12 @@ pub(crate) fn file_at(mut file: std::fs::File, offset: u64, remote: &str) -> Res
 /// What a download's decision was made on, checked again where the write starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seen {
-    /// (size, modified) of the server's file a resume offset was chosen for (review SOL-FTP-3).
+    /// (size, modified) of the server's file a resume offset was chosen for.
     pub source: Option<(u64, u64)>,
 }
 
-/// What an upload knows about its destination's name before the first write (review SOL-FTP-1,
-/// R-SOL-1, R2-2).
+/// What an upload knows about its destination's name before the first
+/// write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fresh {
     /// It may be taken: written as it is (an overwrite, a resume, a replace the user agreed to).
@@ -464,8 +464,8 @@ pub enum Fresh {
     Listed,
 }
 
-/// What the links of one session learn together: FTP's recent folder listings (review
-/// R-SOL-1), and whether the SFTP server refuses exclusive creates (R-SOL-5).
+/// What the links of one session learn together: FTP's recent folder listings,
+/// and whether the SFTP server refuses exclusive creates.
 #[derive(Clone, Default)]
 pub struct Shared {
     recent: ftp::Recent,
@@ -473,7 +473,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// A dropped link came back: what the server was found to refuse is tried again (review R2-7).
+    /// A dropped link came back: what the server was found to refuse is tried again.
     pub fn reconnected(&self) {
         self.no_excl.store(false, Ordering::Relaxed);
     }
@@ -481,7 +481,7 @@ impl Shared {
 
 /// Folder listings taken for one user action over many rows (a delete of a selection, a move
 /// of several files): each folder is read once, before its first row is checked, not once per
-/// row (review R-SOL-2).
+/// row.
 #[derive(Clone, Default)]
 pub struct Looks(Arc<Mutex<HashMap<String, Arc<Vec<Entry>>>>>);
 
@@ -494,7 +494,7 @@ impl Looks {
         self.0.lock().unwrap().insert(dir.to_string(), list);
     }
 
-    /// A folder a delete is done with (RINF-1): its listing is let go.
+    /// A folder a delete is done with: its listing is let go.
     fn forget(&self, dir: &str) {
         self.0.lock().unwrap().remove(dir);
     }
@@ -513,7 +513,7 @@ fn same_source(was: (u64, u64), size: Option<u64>, modified: u64) -> bool {
     size == Some(was.0) && (was.1 == 0 || modified == was.1)
 }
 
-/// `local` is still the file an overwrite was decided on (review SOL-FTP-2): looked at before
+/// `local` is still the file an overwrite was decided on: looked at before
 /// the download starts and again right before its part file takes the name.
 async fn still_seen(local: &Path, seen: &crate::identity::LocalId) -> Result<()> {
     let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -526,7 +526,7 @@ async fn still_seen(local: &Path, seen: &crate::identity::LocalId) -> Result<()>
     }
 }
 
-/// The part file an overwrite of `local` is downloaded into, beside it (review FEA5). Named by
+/// The part file an overwrite of `local` is downloaded into, beside it. Named by
 /// the file's name, case-blind, so a rerun of the same file finds it.
 fn part_beside(local: &Path) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
@@ -547,27 +547,27 @@ fn is_part_name(name: &str) -> bool {
 /// The part files alive in this process (case-folded paths): the folder sweep leaves them alone.
 static LIVE_PARTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// An overwrite's part file (review FEA5). Dropping it removes the file at once, with no await,
+/// An overwrite's part file. Dropping it removes the file at once, with no await,
 /// so a failure, a cancel or a quit that drops the transfer's task all take it; only a part
-/// that took the real name is let go without that (RVA7). While it lives it is held open,
+/// that took the real name is let go without that. While it lives it is held open,
 /// letting others read and write it but not delete or rename it, so no `sweep_parts` removes it,
-/// this process's or another VibeFTP's; the hold goes right before the rename (RVA2-3).
+/// this process's or another VibeFTP's; the hold goes right before the rename.
 pub struct PartFile {
     path: PathBuf,
     hold: Option<std::fs::File>,
     live: bool,
     /// The server's file (size, modified) its bytes came from, noted when a dead link keeps it,
-    /// so a rerun checks the server's file against it whatever ran in between (RVA3-4).
+    /// so a rerun checks the server's file against it whatever ran in between.
     source: Option<(u64, u64)>,
 }
 
 impl PartFile {
-    /// A new, empty part at `path` (RVA3-5, RVA3-6): a leftover nobody holds is removed first
+    /// A new, empty part at `path`: a leftover nobody holds is removed first
     /// (a link as the link itself), then the part is made with `create_new`, which never opens
     /// what is there and never follows a link. A name still taken is refused before anything is
     /// written. What holds it is not known: another VibeFTP window's part shares reading and
     /// writing, as a sync client or a scanner reading a leftover does, so the words say only
-    /// that (RVA4-3), with where the part is and what the user can do (RVA5-5); anything else at
+    /// that, with where the part is and what the user can do; anything else at
     /// that name that cannot be removed gets them too.
     fn new(path: PathBuf, name: &str) -> Result<PartFile> {
         remove_unheld(&path);
@@ -617,10 +617,10 @@ impl Drop for PartFile {
 }
 
 /// Part files a quit, a crash or a power cut left in `dir` (of exactly `part_beside`'s naming,
-/// plain files only, never anything else): removed when a download into that folder starts
-/// (review RVA7). One of a transfer still running in this process is left alone, and so is one
+/// plain files only, never anything else): removed when a download into that folder
+/// starts. One of a transfer still running in this process is left alone, and so is one
 /// another program holds open: another VibeFTP's part is held open for as long as it lives
-/// (`PartFile`, RVA2-3), up to the instant before its rename.
+/// (`PartFile`), up to the instant before its rename.
 async fn sweep_parts(dir: &Path) {
     let dir = dir.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || {
@@ -661,7 +661,7 @@ fn remove_unheld(path: &Path) {
 
 /// A whole download in its part file takes the real name (the edit copy's and an overwrite's
 /// swap). On an error the part is still there for the caller to remove. On the blocking pool,
-/// not one of the engine's two workers (X15CON-7).
+/// not one of the engine's two workers.
 pub(crate) async fn swap_in(part: &Path, local: &Path, name: &str) -> Result<()> {
     let (part, local, name) = (part.to_path_buf(), local.to_path_buf(), name.to_string());
     tokio::task::spawn_blocking(move || {
@@ -674,7 +674,7 @@ pub(crate) async fn swap_in(part: &Path, local: &Path, name: &str) -> Result<()>
     .map_err(|e| AppError::Msg(e.to_string()))?
 }
 
-/// Drop a part file (its Drop removes the file) on the blocking pool (X15CON-7). A part dropped
+/// Drop a part file (its Drop removes the file) on the blocking pool. A part dropped
 /// with a cancelled task still goes in its Drop, where it is.
 async fn drop_off(part: PartFile) {
     let _ = tokio::task::spawn_blocking(move || {
@@ -683,7 +683,7 @@ async fn drop_off(part: PartFile) {
     .await;
 }
 
-/// `PartFile::new` on the blocking pool (X15CON-7).
+/// `PartFile::new` on the blocking pool.
 async fn new_part(path: PathBuf, name: &str) -> Result<PartFile> {
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {
@@ -701,7 +701,7 @@ fn read_only(local: &Path) -> bool {
 
 /// `local` can be replaced: opened for writing (nothing truncated, nothing written) before any
 /// byte is fetched, so a read-only file, or one a program holds without letting it be written,
-/// fails at once instead of after the whole download (review RVA8).
+/// fails at once instead of after the whole download.
 async fn replaceable(local: &Path, name: &str) -> Result<()> {
     match tokio::fs::OpenOptions::new().write(true).open(local).await {
         Ok(_) => Ok(()),
@@ -735,7 +735,7 @@ pub fn safe_name(name: &str) -> bool {
 /// A name Win32 opens as a device wherever it stands (`nul`, `com1.txt`, `CONIN$`, `lpt¹.log`):
 /// the whole reserved set, compared case-blind on the stem before the first dot, trailing spaces
 /// dropped as Win32 drops them (`con .txt`). COM0/LPT0 and the superscript digits included
-/// (IN-VibeFTP-6; the rule VibeVerify's checksum paths use).
+/// (the rule VibeVerify's checksum paths use).
 pub fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
@@ -755,7 +755,7 @@ pub fn mark_downloaded(local: &Path, host_url: &str) {
 pub fn mark_downloaded(_local: &Path, _host_url: &str) {}
 
 /// `mark_downloaded` from async code: on the blocking pool, never one of the engine's two
-/// workers, which a stalled disk or share would hold for its timeout (X15CON-7).
+/// workers, which a stalled disk or share would hold for its timeout.
 pub async fn mark_downloaded_off(local: &Path, host_url: &str) {
     let (local, host_url) = (local.to_path_buf(), host_url.to_string());
     let _ = tokio::task::spawn_blocking(move || {
@@ -777,7 +777,7 @@ pub fn zone_identifier(host_url: &str) -> String {
 /// The server a site's downloads come from, as the Mark of the Web names it:
 /// `sftp://host:22/`, never a user name or password. None when the host is not plain address
 /// text (letters, digits, `.`, `-`, `_`, an IPv6 address): nothing then goes into the mark that
-/// could change its meaning (SNA2).
+/// could change its meaning.
 pub fn host_url(site: &Site) -> Option<String> {
     let scheme = match site.protocol {
         crate::types::Protocol::Ftp => "ftp",
@@ -1075,7 +1075,7 @@ impl Remote {
 
     /// `stat` for a destination about to be written, plus whether the answer is unknown: the
     /// server would not say whether it exists (a drop box that refuses SIZE and listing), which
-    /// is never taken for "absent" (review R2-1). `any_case`: an FTP listing fallback may answer
+    /// is never taken for "absent". `any_case`: an FTP listing fallback may answer
     /// with a name that differs only by case (the same file on a case-folding server); callers
     /// compare `name` to tell.
     async fn stat_checked(&self, remote: &str, any_case: bool) -> Result<(Option<Entry>, bool)> {
@@ -1199,11 +1199,11 @@ impl Remote {
 
     /// An overwrite of `local`, the file `id` describes (another one there is refused): it is
     /// downloaded into a part file beside it, which takes the name only once the length check
-    /// passed and `local` is still that file (review FEA5). `from`: `Some(0)` starts the part
+    /// passed and `local` is still that file. `from`: `Some(0)` starts the part
     /// afresh; more continues the part an attempt whose link died left (the caller made the
     /// resume's checks); `None`: that part is whole already. A dead link keeps the part for the
     /// rerun (in `ctx.part`); any other failure, a cancel or a dropped task removes it, and the
-    /// old file is untouched (RVA1, RVA7).
+    /// old file is untouched.
     #[allow(clippy::too_many_arguments)]
     async fn download_over(
         &self,
@@ -1219,7 +1219,7 @@ impl Remote {
         still_seen(local, id).await?;
         replaceable(local, &name).await?;
         let path = part_beside(local);
-        // This transfer's own kept part, or a new one (RVA3-5).
+        // This transfer's own kept part, or a new one.
         let mut part = match ctx.take_part(&path) {
             Some(p) => p,
             None => new_part(path, &name).await?,
@@ -1232,7 +1232,7 @@ impl Remote {
             Ok(()) => still_seen(local, id).await,
             Err(e) => Err(e),
         };
-        // The hold goes right before the rename it would block (RVA2-3).
+        // The hold goes right before the rename it would block.
         let r = match r {
             Ok(()) => {
                 part.release();
@@ -1247,7 +1247,7 @@ impl Remote {
             }
             Err(e) if e.is_connection_error() && !ctx.cancelled() => {
                 // Kept only as the file in flight, the one a rerun continues: a part another
-                // file kept stays when this one died before it started writing (RVA2-2).
+                // file kept stays when this one died before it started writing.
                 if ctx.sent_to(&part.path.to_string_lossy()).is_some() {
                     part.source = *ctx.source.lock().unwrap();
                     *ctx.part.lock().unwrap() = Some(part);
@@ -1303,11 +1303,11 @@ impl Remote {
 
     /// Why what is at `path` now is not the row `seen` the user confirmed, or `None` when it
     /// still is (servers have no stable file ids). The kind first: a folder, a file, a link
-    /// (a folder that became a link, or a link that became a folder, is another item; review
-    /// R2-4). A folder: the same kind is all, since its date moves whenever its contents change.
-    /// A file: the same size (0 is a size like any other; review R2-3) and the same modified
-    /// time where both sides know it (0 is "not given"; review R-SOL-7). A server that will not
-    /// say is a reason too (review SOL-FTP-2).
+    /// (a folder that became a link, or a link that became a folder, is another item).
+    /// A folder: the same kind is all, since its date moves whenever its contents change.
+    /// A file: the same size (0 is a size like any other) and the same modified
+    /// time where both sides know it (0 is "not given"). A server that will not
+    /// say is a reason too.
     pub async fn changed_since(&self, path: &str, seen: &Entry, looks: &Looks) -> Result<Option<String>> {
         let now = match self.listed(path, looks).await {
             Ok(now) => now,
@@ -1349,9 +1349,9 @@ impl Remote {
 
     /// Recursively delete a remote directory. A refusal names the item that blocked it. `looks`:
     /// the action's listings (the delete check's own are reused). The walk is held to
-    /// `WALK_BOUNDS` (RINF-1), counted on `tally`: the delete's, kept across its retry (RF1-2).
+    /// `WALK_BOUNDS`, counted on `tally`: the delete's, kept across its retry.
     /// Only a bound's sentence says the count; `ops::delete_on` adds it to every other error,
-    /// once the delete is over (RL5-1). A connection error stays as it is, for the retry.
+    /// once the delete is over. A connection error stays as it is, for the retry.
     pub async fn remove_dir_all(&self, path: &str, looks: &Looks, tally: &Tally) -> Result<()> {
         self.remove_dir_all_in(path, looks, WALK_BOUNDS, tally).await
     }
@@ -1368,7 +1368,7 @@ impl Remote {
         };
         // What is at `path` now, the way its folder lists it: only a folder is descended into. A
         // link (also one that took a folder's place) goes as the one entry it is, never its
-        // target's contents (review R2-4); so does a file; gone is done.
+        // target's contents; so does a file; gone is done.
         match self.listed(path, looks).await.map_err(|e| named(path, e))? {
             None => return Ok(()),
             Some(e) if e.is_link || !e.is_dir => {
@@ -1383,7 +1383,7 @@ impl Remote {
         let entries = Arc::new(self.list_complete(path).await.map_err(|e| named(path, e))?);
         walk.take(&entries)?;
         // The children are checked against this listing (no second look on a LIST server), and it
-        // is let go once they are done, whatever happened (RINF-1).
+        // is let go once they are done, whatever happened.
         looks.put(path, entries.clone());
         let children = async {
             for e in entries.iter() {
@@ -1425,8 +1425,8 @@ impl Remote {
 
     /// Download a file or a whole directory tree, resolving conflicts via `ctx`.
     /// `src` is the remote entry when already known (saves a stat). A tree is held to
-    /// `WALK_BOUNDS` (RINF-1), counted on `ctx.walked`: the transfer's, kept across its reruns
-    /// (RF1-1).
+    /// `WALK_BOUNDS`, counted on `ctx.walked`: the transfer's, kept across its
+    /// reruns.
     pub async fn download(
         &self,
         remote: &str,
@@ -1482,16 +1482,16 @@ impl Remote {
             let mut changed: Option<(u64, u64)> = None;
             // ...and that resume was an overwrite continuing its part: started over, unasked.
             let mut part_changed = false;
-            // An overwrite downloads into this part file beside the file (review FEA5).
+            // An overwrite downloads into this part file beside the file.
             let part = part_beside(local);
             let part_key = part.to_string_lossy().to_string();
             loop {
                 // The part of an overwrite whose link died, kept in `ctx.part`: continued from
-                // what landed in it, checked as a resume in place is (review RVA1). Another file
+                // what landed in it, checked as a resume in place is. Another file
                 // of the tree may have taken the in-flight record since (it ran `begin` and
                 // failed): this part is the file in flight again, its length the bytes landed,
                 // its server file the one they came from, so a restart from zero is still seen
-                // as one (RVA3-4).
+                // as one.
                 let kept = ctx.part.lock().unwrap().as_ref().filter(|p| p.path == part).map(|p| p.source);
                 let landed = tokio::fs::metadata(&part).await.ok().filter(|m| m.is_file()).map(|m| m.len());
                 let over = match (kept, landed) {
@@ -1510,7 +1510,7 @@ impl Remote {
                 let mut whole = false;
                 let mut fresh = false;
                 let mut seen = Seen::default();
-                // The local file an overwrite from zero replaces (review SOL-FTP-2).
+                // The local file an overwrite from zero replaces.
                 let mut replaces = None;
                 match tokio::fs::metadata(local).await {
                     Ok(m) => {
@@ -1536,7 +1536,7 @@ impl Remote {
                         // A decision that may end in a real resume (a local part shorter than the
                         // server's file) takes the server's own facts: the read checks them again,
                         // and a listing's date may be minutes in the server's zone. A complete or
-                        // empty local file needs no look (review R-SOL-4).
+                        // empty local file needs no look.
                         let cached = match src {
                             Some(e)
                                 if !e.is_link
@@ -1570,7 +1570,7 @@ impl Remote {
                             };
                         if replaced {
                             // Still in flight: the attempt that starts it over is a restart, no
-                            // progress, and a rerun after another drop looks again (RVA1).
+                            // progress, and a rerun after another drop looks again.
                             log::warn!(target: "vibeftp", "{remote}: the file on the server changed since the first attempt; downloading it again");
                         } else {
                             if resuming && src.0 > 0 && dst.0 > src.0 {
@@ -1583,7 +1583,7 @@ impl Remote {
                                 )));
                             }
                             // Asked again when the file a resume was chosen for was replaced since;
-                            // an overwrite's part found replaced at the read starts over (RVA2-5).
+                            // an overwrite's part found replaced at the read starts over.
                             let forced = match (reask, resuming) {
                                 (Some(_), _) if restart_part => Some(Policy::Overwrite),
                                 (Some(_), _) => Some(Policy::Ask),
@@ -1636,7 +1636,7 @@ impl Remote {
                     }
                     // The server's file is not the one the resume was chosen for: its tail behind
                     // the local head would be a splice. Ask again with what is there now; an
-                    // overwrite's part (dropped with the error) starts over unasked (RVA2-5).
+                    // overwrite's part (dropped with the error) starts over unasked.
                     Err(AppError::SourceChanged { size: Some(size), modified, .. }) => {
                         let next = if over { "downloading it again" } else { "asking again" };
                         log::warn!(target: "vibeftp", "{remote}: the file on the server changed since it was compared; {next}");
@@ -1686,7 +1686,7 @@ impl Remote {
             let target = local.join(&e.name);
             match Box::pin(self.download_at(&e.path, &target, e.is_dir, Some(&e), ctx, walk, depth + 1)).await {
                 Ok(()) => {}
-                // A walk bound ends the whole tree, never just this child (RINF-1).
+                // A walk bound ends the whole tree, never just this child.
                 Err(err)
                     if walk.stopped()
                         || err.is_connection_error()
@@ -1733,9 +1733,9 @@ impl Remote {
             // trust the server's reported size (it may still hold the old file): resend.
             let restart = matches!(sent, Some((_, true)));
             // Only the cached listing says the name is free, and it may be older than another
-            // client's upload of it: unless Overwrite, the first write makes sure (SOL-FTP-1).
+            // client's upload of it: unless Overwrite, the first write makes sure.
             let mut fresh = Fresh::No;
-            // The server would not say whether the name is taken: never "free" (review R2-1).
+            // The server would not say whether the name is taken: never "free".
             let mut unknown = false;
             // (size, modified, exact-name match). A name that matches only by case or Unicode
             // form is a different file on a case-sensitive server, the same file on IIS,
@@ -1916,7 +1916,7 @@ impl Remote {
         // said absent, not "could not tell"; a cached parent listing may predate someone
         // else's MKD on a gateway that answers MKD OK for an existing folder), or when an
         // earlier attempt of this transfer made it. Its children are still looked at, each at
-        // its first write, like those of any other folder (review R2-2).
+        // its first write, like those of any other folder.
         let ours = ctx.created.lock().unwrap().contains(remote);
         let map: Option<Listing> = match (self.list_complete(remote).await, refused) {
             (Ok(list), _) => Some(Listing::new(list)),
@@ -1941,7 +1941,7 @@ impl Remote {
         };
         while let Some(entry) = rd.next_entry().await? {
             // A name that is not valid Unicode cannot go to the server as it is: a lossy name
-            // could land on another file's (VibeRename RR-7).
+            // could land on another file's.
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                 ctx.skip(&entry.path().to_string_lossy(), "its name is not valid Unicode");
                 continue;

@@ -47,7 +47,7 @@ pub struct Pane {
     pub select_after: Option<String>,
     pub loading: bool,
     /// Local items left out of `entries` because their names are not valid Unicode: no action
-    /// may land on them, but the pane says they are there (review FR-10).
+    /// may land on them, but the pane says they are there.
     pub hidden: usize,
     sort_key: SortKey,
     sort_asc: bool,
@@ -186,7 +186,7 @@ impl Pane {
     fn rebuild(&mut self) {
         let f = self.filter.to_lowercase();
         // The name as listed, or as shown (a control or direction mark shows as U+FFFD, and the
-        // user can only type what they see, review FR-11).
+        // user can only type what they see).
         let hit = |name: &str| name.to_lowercase().contains(&f) || crate::format::shown(name).to_lowercase().contains(&f);
         let mut view: Vec<usize> = (0..self.entries.len())
             .filter(|&i| f.is_empty() || hit(&self.entries[i].name))
@@ -281,7 +281,7 @@ impl Pane {
 }
 
 /// The list's order of rows `a` and `b`: folders first, then the sort key, then the name's
-/// collation key. A total order (VibeRename RR-1: a `sort_by` with an inconsistent comparator
+/// collation key. A total order (from VibeRename: a `sort_by` with an inconsistent comparator
 /// panics, and with `panic = "abort"` that kills the app): every step compares values computed
 /// once per listing (byte strings, numbers), never asks Windows again mid-sort.
 fn order(entries: &[Entry], keys: &[Vec<u8>], key: SortKey, asc: bool, a: usize, b: usize) -> std::cmp::Ordering {

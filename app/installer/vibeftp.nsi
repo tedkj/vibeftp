@@ -64,7 +64,7 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Only the user's own folders (X15SIG-1): a folder made under a drive root (C:\Tools\VibeFTP)
+; Only the user's own folders: a folder made under a drive root (C:\Tools\VibeFTP)
 ; inherits "Authenticated Users: Modify", so another account could swap the exe. $R8 = 1 when
 ; $INSTDIR is a folder below $LOCALAPPDATA or $PROFILE (compared case-blind, as NSIS's StrCmp
 ; does) with no ".." part; else 0. Uses $R5..$R8. The same rule for the directory page
@@ -221,7 +221,7 @@ Section "Install"
   ; The folder rule again for installs that skip the page (/S, /D=, an update into an older
   ; install's folder). Not RestartIfAsked: it would start the exe in that folder, which other
   ; accounts may have changed; the updater's note says why instead. The app itself refuses to
-  ; update a copy outside the user's folders before it quits (updater.rs own_folder, X15RFTP-3),
+  ; update a copy outside the user's folders before it quits (updater.rs own_folder),
   ; so an update never gets here and leaves the user without the app.
   Call OwnFolder
   ${If} $R8 != 1

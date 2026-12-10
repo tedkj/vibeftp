@@ -54,7 +54,7 @@ pub fn rwx(mode: u32) -> String {
 /// overrides and isolates (`invoice\u{202E}fdp.exe` reads "invoiceexe.pdf"), zero-width
 /// spaces, word joiners, the BOM, the line and paragraph separators (a fake line break), the
 /// soft hyphen and the Unicode tag characters (U+E0000..U+E007F): the template's set
-/// (`VibeTemplate\template\src\text.rs`, IN-VibeFTP-5). Zero-width (non-)joiners stay: emoji and
+/// (`VibeTemplate\template\src\text.rs`). Zero-width (non-)joiners stay: emoji and
 /// scripts need them.
 pub(crate) fn invisible(c: char) -> bool {
     matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
@@ -62,7 +62,7 @@ pub(crate) fn invisible(c: char) -> bool {
 
 /// Text from outside (file names, server replies and errors, log lines) as one line on screen:
 /// a tab is a space, every other control character and invisible mark is shown as U+FFFD, so
-/// nothing can fake a line, recolour the log or turn a name around (VibeTrace TA-10). Display
+/// nothing can fake a line, recolour the log or turn a name around. Display
 /// only: the real name stays what paths and transfers use.
 pub fn shown(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.chars().any(|c| c.is_control() || invisible(c)) {

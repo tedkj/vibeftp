@@ -1,7 +1,7 @@
 //! Which local file a name stands for. A question the user answered is about the item they saw:
 //! before a delete or a replace acts on its name, the item there must still be that one, not
 //! another program's file that took the name while the question was open (VIBEWARE.md
-//! "Identity, not names"; review SOL-FTP-2).
+//! "Identity, not names").
 
 use std::io;
 use std::path::Path;
@@ -15,7 +15,7 @@ pub struct LocalId {
     pub is_dir: bool,
     /// A link itself (a symlink, junction or mount point: a name-surrogate reparse point), never
     /// what it points at. Other reparse points (OneDrive and other cloud placeholders,
-    /// deduplicated files) are the files and folders they look like (review R-SOL-3).
+    /// deduplicated files) are the files and folders they look like.
     pub reparse: bool,
     pub size: u64,
     /// Last write time, Unix ms.

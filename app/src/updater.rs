@@ -7,13 +7,13 @@
 //! The download is verified in memory, written under the user's own local app data (not %TEMP%),
 //! reopened so nobody else can write it, checked again byte for byte, and started from there,
 //! but only once Windows says it is validly signed (Authenticode) by the publisher, by the install
-//! check's rule (X15SIG-2). Only VibeFTP's own installer names are taken (X15SIG-5).
+//! check's rule. Only VibeFTP's own installer names are taken.
 //! HTTPS only, to GitHub's release hosts only (redirects included), with size caps and timeouts.
 //! Windows' own Authenticode check may fetch the certificate chain for the signature (Windows
-//! Update's root list, Certum's intermediate, over HTTP); README and About say so (X15R2A-4).
+//! Update's root list, Certum's intermediate, over HTTP); README and About say so.
 //! Any failure before the installer starts leaves the running app as it was. A copy outside the
 //! user's own folders, which the installer would refuse after the app quit, is refused before
-//! anything is downloaded (X15RFTP-3).
+//! anything is downloaded.
 
 use base64::Engine;
 use minisign_verify::{PublicKey, Signature};
@@ -49,16 +49,16 @@ pub struct Policy {
     pub dir: PathBuf,
     /// The running version.
     pub current: String,
-    /// Who must have signed the installer (Authenticode, X15SIG-2), by the install check's rule
+    /// Who must have signed the installer (Authenticode), by the install check's rule
     /// (`check::by_publisher`); "" takes any valid signature, never none.
     pub publisher: String,
     /// What Windows says of a file's signature: `trust::update_signature` (WinVerifyTrust, which
-    /// may fetch the certificate chain, X15RFTP-7) in a release; a stand-in in tests, so no test
+    /// may fetch the certificate chain) in a release; a stand-in in tests, so no test
     /// needs a real signature.
     pub authenticode: fn(&std::path::Path) -> crate::check::Sig,
     /// The folder the running exe is in, and the user's own folders (local app data, the
     /// profile): the installer refuses to update a copy outside them, so the app refuses first,
-    /// before it downloads or quits (X15RFTP-3, `own_folder`).
+    /// before it downloads or quits (`own_folder`).
     pub install_dir: PathBuf,
     pub own_folders: Vec<PathBuf>,
 }
@@ -212,7 +212,7 @@ impl Updater {
             return Err(format!("The update is offered from {}, which is not where VibeFTP's releases live", u.host_str().unwrap_or("?")));
         }
         let file = u.path_segments().and_then(|mut s| s.next_back()).unwrap_or("").to_string();
-        // VibeFTP's own installers only (X15SIG-5): the release key signs for the whole family.
+        // VibeFTP's own installers only: the release key signs for the whole family.
         if !file.starts_with(INSTALLER_PREFIX) || !file.ends_with("-setup.exe") || !file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
             return Err("The update's file name is not one VibeFTP would publish".into());
         }
@@ -234,7 +234,7 @@ impl Updater {
     /// Download, verify and write the installer. Nothing is written unless it checks out.
     pub async fn download(&self, offer: &Offer) -> Result<Verified, String> {
         // The installer would refuse this copy's folder after the app had quit, leaving the user
-        // without it (X15RFTP-3): say so now, and the app keeps running.
+        // without it: say so now, and the app keeps running.
         if !own_folder(&self.policy.install_dir, &self.policy.own_folders) {
             return Err(format!(
                 "VibeFTP installs only inside your own user folder, and {} isn't in it, so it can't update itself there. Uninstall VibeFTP, then install it again into a folder of your own; nothing was installed",
@@ -269,7 +269,7 @@ impl Updater {
             // Saved, or not writable because another VibeFTP holds this very installer, verified
             // and waiting to run: the same bytes, so this one shares it (its hold, too, lets no
             // one write).
-            // Windows must vouch for it as well (X15SIG-2): validly signed by the publisher, by
+            // Windows must vouch for it as well: validly signed by the publisher, by
             // the install check's rule, read from the held file, so the installer that would start
             // is the one checked. A leaked release key alone can't push an update this way.
             (_, Ok((guard, true))) => match self.vouched(&path) {

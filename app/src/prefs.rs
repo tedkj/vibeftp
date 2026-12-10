@@ -6,10 +6,10 @@
 //!
 //! A file that is not JSON (or not an object) is never written over: the window says so once,
 //! and the first write keeps it aside as `prefs.json.broken` (replacing an older copy). A file
-//! that is there but cannot be read right now is never written at all (VibeBackup BA-3,
-//! VibeTrace TA-4/TR-1). The read-merge-write holds `store.lock`, the lock sites.json and
-//! known_hosts.json take in the same folder, so two windows never undo each other's field
-//! (review FR-8).
+//! that is there but cannot be read right now is never written at all (as in VibeBackup and
+//! VibeTrace). The read-merge-write holds `store.lock`, the lock sites.json and
+//! known_hosts.json take in the same folder, so two windows never undo each other's
+//! field.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub struct Prefs {
     pub log: bool,
     pub local_path: String,
     /// The kept copies of damaged files (`sites.json.broken`, ...) some window of this profile
-    /// has told the user about: each is told once, not by every window (review FR2-6).
+    /// has told the user about: each is told once, not by every window.
     pub told: Vec<String>,
     /// Look for a newer version a few seconds after the window opens. On unless the user turned
     /// it off in the menu; a file from before the switch existed reads as on.
@@ -71,7 +71,7 @@ impl Prefs {
     }
 
     fn parse(bytes: &[u8]) -> Option<Prefs> {
-        // Notepad's "UTF-8 with BOM" is not garbled (review FR2-9).
+        // Notepad's "UTF-8 with BOM" is not garbled.
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let v: serde_json::Value = serde_json::from_slice(bytes).ok().filter(serde_json::Value::is_object)?;
         let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
@@ -117,8 +117,8 @@ impl Prefs {
             self.update_at_start = from.update_at_start;
         }
         if fields & TOLD != 0 {
-            // Both lists: another window may have told about a copy this one does not know of
-            // (review FR3-4). A copy that is gone is forgotten (a later one may take its name);
+            // Both lists: another window may have told about a copy this one does not know
+            // of. A copy that is gone is forgotten (a later one may take its name);
             // one that cannot be looked at right now is not gone.
             for n in &from.told {
                 if !self.told.contains(n) {
@@ -277,7 +277,7 @@ impl Store {
         // Whole or not at all: a crash or a power cut mid-write leaves the old file. The temp
         // file is this process's own, so a second window writing at the same moment cannot write
         // into it. It is on the disk (`sync_all`) before it takes the name, so a power cut right
-        // after cannot leave prefs.json on zeros (FS10), and it is removed on every error. std's
+        // after cannot leave prefs.json on zeros, and it is removed on every error. std's
         // rename replaces with POSIX semantics on NTFS: a reader holding the file open does not
         // block it, where MoveFileExW is refused.
         let tmp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));

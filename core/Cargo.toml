@@ -33,7 +33,7 @@ keyring-core = { version = "1.0.1", optional = true }
 dev-keychain = ["dep:keyring-core"]
 
 # Windows' own rating of a file type before a remote file goes to its default app
-# (AssocIsDangerous, review SNA2).
+# (AssocIsDangerous).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_UI_Shell"] }
 

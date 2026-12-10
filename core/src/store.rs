@@ -2,7 +2,7 @@
 //! passwords in the OS keychain (Windows Credential Manager, macOS Keychain,
 //! Secret Service on Linux).
 //!
-//! Damage safety (VibeWare family lessons, 2026-10-20; reviews FR-1..FR-7, FR2-1..FR2-9):
+//! Damage safety (VibeWare family lessons, 2026-10-20):
 //! - A file that is there but cannot be read right now (another program holds it) is an error,
 //!   and nothing is written over it.
 //! - A *damaged* file (not JSON at all, cut short, or JSON that is not a list or an object) is
@@ -10,8 +10,8 @@
 //!   (`.broken-2`, ... when an older copy is there: never replaced) and the user is told.
 //!   sites.json goes aside on the first change (save or delete) and until then the site list
 //!   says why it is empty; known_hosts.json goes aside on the first connect that needs it.
-//!   A leading UTF-8 BOM (Notepad's "UTF-8 with BOM") is not damage (FR2-9).
-//! - Per entry (FR2-1): a site or pin this build cannot read (a newer VibeFTP's protocol or pin
+//!   A leading UTF-8 BOM (Notepad's "UTF-8 with BOM") is not damage.
+//! - Per entry: a site or pin this build cannot read (a newer VibeFTP's protocol or pin
 //!   form, a hand edit gone wrong) is not used, but never dropped and never rewritten: every save
 //!   carries it through as it is, and does not make the file read-only. A readable site's fields
 //!   this build does not know are kept too (`Site::extra`).
@@ -21,7 +21,7 @@
 //! - Every load-modify-save holds `store.lock` in the config folder, a lock across processes:
 //!   two windows of this build never drop each other's sites or pins, each change lands on the
 //!   newest file by site id or pin key. Nested on one thread it is taken once, never twice,
-//!   however the folder is spelled (FR2-3).
+//!   however the folder is spelled.
 //! - Writes go to this process's own temp file, synced, then renamed over the target.
 
 use crate::error::{AppError, Result};
@@ -136,8 +136,8 @@ fn read_json(path: &Path) -> Result<Read> {
     }
 }
 
-/// A JSON file's text as UTF-8: a leading UTF-8 BOM is read past (Notepad's "UTF-8 with BOM",
-/// FR2-9), a UTF-16 one decoded (its "UTF-16 LE" / "UTF-16 BE", FR3-1; an odd last byte is
+/// A JSON file's text as UTF-8: a leading UTF-8 BOM is read past (Notepad's "UTF-8 with BOM"),
+/// a UTF-16 one decoded (its "UTF-16 LE" / "UTF-16 BE"; an odd last byte is
 /// dropped, a lone surrogate becomes U+FFFD). Anything else is taken as it is.
 fn utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| {
@@ -155,7 +155,7 @@ fn utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
-/// Damaged means "not JSON at all", never "not what this build expects" (review FR-3). A
+/// Damaged means "not JSON at all", never "not what this build expects". A
 /// BOM is read past, a UTF-16 file decoded (`utf8`): neither is damage.
 fn classify(bytes: &[u8]) -> Read {
     match serde_json::from_slice::<Value>(&utf8(bytes)) {
@@ -165,7 +165,7 @@ fn classify(bytes: &[u8]) -> Read {
     }
 }
 
-/// A file this build cannot read at all (FR2-1): it stays as it is, every change is refused,
+/// A file this build cannot read at all: it stays as it is, every change is refused,
 /// and the error names it.
 fn unreadable(path: &Path, what: &str) -> AppError {
     AppError::Unreadable {
@@ -196,7 +196,7 @@ fn entry_id(v: &Value) -> Option<&str> {
 }
 
 /// The reentrancy guard's key for a folder: the folder itself, not its spelling (a Windows path
-/// in another case is the same folder, and its `store.lock` the same lock; review FR2-3).
+/// in another case is the same folder, and its `store.lock` the same lock).
 fn lock_key(dir: &Path) -> PathBuf {
     let p = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
@@ -204,7 +204,7 @@ fn lock_key(dir: &Path) -> PathBuf {
 
 thread_local! {
     /// Config folders (`lock_key`) whose `store.lock` this thread holds (a nested `transact`
-    /// must not wait on its own lock: on Windows that never returns, review FR-7).
+    /// must not wait on its own lock: on Windows that never returns).
     static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -253,7 +253,7 @@ pub fn broken_path(path: &Path) -> PathBuf {
 
 /// The kept copies of `name` in `dir` (`<name>.broken`, `.broken-2`, ...), newest first, with
 /// when each was set aside. A folder that cannot be listed right now is an error, never "no
-/// copies" (FR3-4).
+/// copies".
 fn kept_copies_of(dir: &Path, name: &str) -> Result<Vec<(SystemTime, PathBuf)>> {
     let stem = format!("{name}.broken");
     let ours = |n: &str| {
@@ -289,14 +289,14 @@ enum InCopy {
     /// It names other keys, not this one.
     Others,
     /// No key can be read out of it at all (zero-filled, cut short in its first key, an
-    /// encoding it does not say): this server may have been in it (FR3-1).
+    /// encoding it does not say): this server may have been in it.
     Nothing,
 }
 
 /// What a kept copy says about pin `key`. A copy that parses is read as JSON. Otherwise it is
-/// searched as text (UTF-16 decoded, `utf8`) for the exact key, quotes included (review FR2-2):
+/// searched as text (UTF-16 decoded, `utf8`) for the exact key, quotes included:
 /// followed by `:` it is the key, with the pin when a string follows; at the very end of the
-/// text (cut right after it) it is the key too, pin unknown (FR3-1); followed by anything else
+/// text (cut right after it) it is the key too, pin unknown; followed by anything else
 /// it is a value (a newer build's pin naming the host), not the key.
 fn pin_in_copy(bytes: &[u8], key: &str) -> InCopy {
     if let Read::Value(v) = classify(bytes) {
@@ -339,7 +339,7 @@ fn names_a_key(text: &str) -> bool {
 }
 
 /// How long a kept pin copy that no key can be read out of puts its line on every
-/// first-connection prompt (FR3-1).
+/// first-connection prompt.
 const UNREAD_COPY_WARNS: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
 pub struct Store {
@@ -367,8 +367,8 @@ impl ForChange {
 
     /// Site `id`'s password is gone: an entry this build cannot read with the same id (a
     /// duplicate a sync tool's merge or a hand edit left) no longer claims one. The readable
-    /// site owns the keychain entry; the duplicate is kept, with only `has_password` changed
-    /// (review FR3-3).
+    /// site owns the keychain entry; the duplicate is kept, with only `has_password`
+    /// changed.
     /// Whether that changed anything.
     pub fn password_gone(&mut self, id: &str) -> bool {
         let mut changed = false;
@@ -417,7 +417,7 @@ impl Store {
     }
 
     /// Move a damaged file aside (never over an older copy) and say so: in the log, and to the
-    /// user as a notice that stays until dismissed (review FR-1, FR-2). The kept copy's
+    /// user as a notice that stays until dismissed. The kept copy's
     /// modified time becomes the moment it was set aside.
     fn keep_aside(&self, name: &str) -> Result<PathBuf> {
         let p = self.dir.join(name);
@@ -430,8 +430,8 @@ impl Store {
     }
 
     /// Every kept copy of a damaged sites.json or known_hosts.json in the config folder, with
-    /// what its notice says: a window that did not set it aside tells about it too (FR2-6). A
-    /// folder that cannot be listed right now is an error (FR3-4).
+    /// what its notice says: a window that did not set it aside tells about it too. A
+    /// folder that cannot be listed right now is an error.
     pub fn kept_copies(&self) -> Result<Vec<Kept>> {
         let mut all = Vec::new();
         for name in [SITES, HOSTS] {
@@ -450,7 +450,7 @@ impl Store {
         let p = self.dir.join(SITES);
         if absent(&p) {
             // Looked again under the lock: another window's first save may have landed while
-            // this one waited, and a stale temp file must never go over it (review FR-6).
+            // this one waited, and a stale temp file must never go over it.
             self.transact(|| {
                 if absent(&p) {
                     self.recover_tmp();
@@ -538,9 +538,9 @@ impl Store {
         }
     }
 
-    /// The sites, then the entries this build cannot read, unchanged (FR2-1). Written straight
+    /// The sites, then the entries this build cannot read, unchanged. Written straight
     /// from the structs, so a site's fields keep their order in the file (`id`, `name` first;
-    /// fields this build does not know last), not sorted by name (FR3-2).
+    /// fields this build does not know last), not sorted by name.
     pub fn save_sites(&self, c: &ForChange) -> Result<()> {
         #[derive(serde::Serialize)]
         #[serde(untagged)]
@@ -586,7 +586,7 @@ impl Store {
     }
 
     /// The pins as the file holds them: a pin this build reads is a string, any other value is
-    /// another build's and is left alone (FR2-1). A damaged pin file is never "no pins" behind
+    /// another build's and is left alone. A damaged pin file is never "no pins" behind
     /// the user's back: it is kept aside (a notice says so). A file that is not an object of
     /// pins reads as none, is left as it is, and the user is told.
     fn load_hosts(&self) -> Result<Map<String, Value>> {
@@ -621,9 +621,9 @@ impl Store {
 
     /// Whether the host or certificate pinned as `key` was pinned in a kept copy of a damaged
     /// known_hosts.json, and is not pinned now: only then does a first-connection prompt say
-    /// the server was trusted before (review FR2-2). Newest kept copy first. When no copy names
+    /// the server was trusted before. Newest kept copy first. When no copy names
     /// it but one set aside in the last 30 days holds no readable key at all, any server may
-    /// have been in that one: `named: false`, the prompt's general line (FR3-1).
+    /// have been in that one: `named: false`, the prompt's general line.
     pub fn pinned_before(&self, key: &str) -> Option<PinnedBefore> {
         if let Ok(Read::Value(Value::Object(m))) = read_json(&self.dir.join(HOSTS))
             && m.contains_key(key)

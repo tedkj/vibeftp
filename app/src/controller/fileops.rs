@@ -26,7 +26,7 @@ pub(crate) struct Perms {
 /// the question was open: it then does nothing, and must not look as if it had worked.
 const MOVED_ON: &str = "The folder changed while you were asked; nothing was";
 
-/// The delete question's line while the folders' hidden items are being counted (FR2-5).
+/// The delete question's line while the folders' hidden items are being counted.
 pub const COUNTING: &str = "Counting the items inside with names Windows apps can't show…";
 
 impl App {
@@ -148,7 +148,7 @@ impl App {
             if remote && self.open_for_editing(session.as_deref().unwrap(), std::slice::from_ref(c)) {
                 return;
             }
-            // Which file the question is about, taken as it is shown (review SOL-FTP-2).
+            // Which file the question is about, taken as it is shown.
             let id = (!remote).then(|| self.backend.local_identity(c.path.clone()));
             let ok = self.confirm("Replace?", &format!("\"{name}\" already exists here. Replace it with \"{}\"?", entry.name), "Replace", true).await;
             if !ok {
@@ -259,7 +259,7 @@ impl App {
             ));
         }
         let mut replace = false;
-        // The identities of the local files the question is about, taken as it is shown (SOL-FTP-2).
+        // The identities of the local files the question is about, taken as it is shown.
         let mut ids: std::collections::HashMap<String, vibeftp_core::error::Result<vibeftp_core::identity::LocalId>> = Default::default();
         if replaceable > 0 {
             // As for the sources: a file about to be replaced must not be one open for editing.
@@ -291,7 +291,7 @@ impl App {
             }
         }
         let mut failures = Vec::new();
-        // One look at the target folder for all the files it replaces (review R-SOL-2).
+        // One look at the target folder for all the files it replaces.
         let looks = Looks::default();
         for e in &entries {
             if stale(&self) {
@@ -353,9 +353,9 @@ impl App {
         let what = if items.len() == 1 { format!("\"{}\"", items[0].name) } else { format!("{} items", items.len()) };
         let question = format!("Permanently delete {what} from {}?", if remote { "the server" } else { "this computer" });
         // Items whose names Windows apps cannot show are not in any listing, but a folder's
-        // delete takes them too: the question says so (review FR-10). It is asked at once and
+        // delete takes them too: the question says so. It is asked at once and
         // the count fills in when the listings are back: a slow or dead share must not stall
-        // the Delete key (FR2-5).
+        // the Delete key.
         let looks: Vec<_> = if remote {
             Vec::new()
         } else {
@@ -363,7 +363,7 @@ impl App {
         };
         let counting = !looks.is_empty();
         // Which items the question is about, taken as it is shown: a delete acts on these, not
-        // on whatever has their names by the time it is answered (review SOL-FTP-2). Remote rows
+        // on whatever has their names by the time it is answered. Remote rows
         // are re-checked by the engine against the rows themselves.
         let ids: Vec<_> = if remote { Vec::new() } else { items.iter().map(|e| self.backend.local_identity(e.path.clone())).collect() };
         let body = if counting { format!("{question}\n\n{COUNTING}") } else { question.clone() };
@@ -404,7 +404,7 @@ impl App {
         let mut ids = futures::future::join_all(ids).await.into_iter();
         // One refusal must not stop the rest: carry on and name what was not deleted.
         let mut failures = Vec::new();
-        // The engine reads the folder once for all the rows, not once per row (review R-SOL-2).
+        // The engine reads the folder once for all the rows, not once per row.
         let looks = Looks::default();
         for e in &items {
             // The paths are absolute: browsing on while it runs is fine, a new session is not.

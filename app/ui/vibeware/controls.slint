@@ -189,7 +189,7 @@ export component Button {
     // A toggle that is on (sync browsing, the log): accent ink on a raised face.
     in property <bool> active;
     // `active` means on or off (not just a highlight): screen readers hear the button as a toggle
-    // and whether it is on (X15A11Y-6).
+    // and whether it is on.
     in property <bool> toggle;
     // Behind an open dialog: Tab skips it; looks unchanged.
     in property <bool> inert;
@@ -274,7 +274,7 @@ export component Button {
     }
 
     // Enabled even when the button is not, so its tip still shows: that is where it says why it
-    // is off (X15A11Y-5). press() refuses the click.
+    // is off. press() refuses the click.
     ta := TipArea {
         tooltip: root.tooltip;
         clicked => { root.press(); }
@@ -444,7 +444,7 @@ export component Field {
                     if (e.text == Key.Escape && root.escaped()) {
                         return accept;
                     }
-                    // A masked field never writes to the clipboard (SEC-FTP-1): Slint's Copy
+                    // A masked field never writes to the clipboard: Slint's Copy
                     // and Cut take the real text, the mask is only drawn. Its Copy and Cut keys
                     // are taken here and dropped (Ctrl+Insert too; Shift+Delete only deletes).
                     if (root.password && e.modifiers.control && (e.text == "c" || e.text == "C" || e.text == "x" || e.text == "X" || e.text == Key.Insert)) {
@@ -1377,7 +1377,7 @@ export component Toast {
     height: lay.preferred-height;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
-    // Screen readers read a toast out when it appears (X15A11Y-1): an error at once, breaking
+    // Screen readers read a toast out when it appears: an error at once, breaking
     // into what is being read; anything else when the reader is done.
     accessible-live-region: root.kind == ToastKind.error ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
     property <color> signal: root.kind == ToastKind.error ? Theme.danger : root.kind == ToastKind.ok ? Theme.ok : Theme.accent;

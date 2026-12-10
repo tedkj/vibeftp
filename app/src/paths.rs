@@ -117,7 +117,7 @@ pub fn is_safe_name(name: &str) -> bool {
     if name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
-    // The engine's rule (every Win32 device name, IN-VibeFTP-6): the window refuses what the
+    // The engine's rule (every Win32 device name): the window refuses what the
     // engine would.
     !vibeftp_core::protocol::is_device(name)
 }

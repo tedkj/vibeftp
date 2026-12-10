@@ -38,10 +38,10 @@ pub struct Core {
     /// (or of a file inside one) would copy a half-written file.
     writing: Mutex<Vec<String>>,
     /// The session folders whose live marker this engine holds, with the open marker. One engine
-    /// per process, living as long as it: held until the process ends (RVA5-1).
+    /// per process, living as long as it: held until the process ends.
     live: Mutex<Vec<(PathBuf, std::fs::File)>>,
     /// Whether `connect` gives an old SSH pin (no key type) the key type of the same key, a write
-    /// of known_hosts.json (C1-F06-1). On for the window; the command line, which writes none of
+    /// of known_hosts.json. On for the window; the command line, which writes none of
     /// the window's files, switches it off (`keep_pins_as_they_are`).
     upgrade_pins: AtomicBool,
     /// SSH key files' text by the path a site names, handed over by a caller that read the file
@@ -61,7 +61,7 @@ struct EditCopy {
     remote: String,
     sig: Option<Sig>,
     /// The server's file as last seen (`server_look`): read before the edit download, and again
-    /// after each save that went up. A save finding another file there asks first (FEA2).
+    /// after each save that went up. A save finding another file there asks first.
     server: Server,
 }
 
@@ -71,7 +71,7 @@ enum Server {
     /// (size, modified), or None: no file there (absent, or a folder).
     Seen(Option<(u64, u64)>),
     /// The look failed (the server would not say): nothing to compare a save with, and the next
-    /// good reading takes its place (RVA6).
+    /// good reading takes its place.
     Unknown,
 }
 
@@ -84,7 +84,7 @@ async fn server_now(remote: &Remote, path: &str) -> Result<Option<(u64, u64)>> {
 
 /// `server_now` on the lease's link. A dead link (`lease` does not probe one that died less
 /// than a minute ago) is dialled again and looked on once more, so a dropped link never reads
-/// as a changed file; a look that still fails is `Unknown` (RVA6). The redial's own error is
+/// as a changed file; a look that still fails is `Unknown`. The redial's own error is
 /// the caller's.
 async fn server_look(sess: &Arc<Session>, lease: &mut crate::session::Lease, path: &str) -> Result<Server> {
     match server_now(&lease.remote, path).await {
@@ -218,14 +218,14 @@ fn store(dir: &Path, host: &Arc<dyn Host>) -> Result<Store> {
 }
 
 /// Keychain work, off the main thread and outside `store.lock`: on a keychain that asks to be
-/// unlocked, the question must not hold every window's site changes (review FR-5).
+/// unlocked, the question must not hold every window's site changes.
 async fn keychain(state: &Core, f: impl FnOnce(&Store) -> Result<()> + Send + 'static) -> Result<()> {
     let dir = state.paths.config.clone();
     blocking(move || f(&Store::new(&dir)?)).await
 }
 
 /// The saved sites, and how many entries of sites.json this build cannot read (they are kept
-/// as they are, review FR2-1).
+/// as they are).
 pub async fn sites_read(state: &Core) -> Result<SiteList> {
     let dir = state.paths.config.clone();
     tokio::task::spawn_blocking(move || Store::new(&dir)?.load_sites())
@@ -238,9 +238,9 @@ pub async fn sites_read(state: &Core) -> Result<SiteList> {
 /// Some("") = remove stored password (on a key-based SFTP site: the key has no passphrase,
 /// so connect stops asking), Some(pw) = store it. None on a change that makes the secret mean
 /// something else (an SFTP key's passphrase on a site that now logs in with a password, or the
-/// reverse) forgets it: a key's passphrase must never go to a server as a password (SNA5). So
+/// reverse) forgets it: a key's passphrase must never go to a server as a password. So
 /// does a switch from SFTP or FTPS to plain FTP: a password saved for an encrypted login is not
-/// sent in the clear unless it is typed again (X15CRY-4; `Site::keeps_secret_of`).
+/// sent in the clear unless it is typed again (`Site::keeps_secret_of`).
 pub async fn site_save(
     state: &Core,
     mut site: Site,
@@ -278,12 +278,12 @@ pub async fn site_save(
     })
     .await?;
     site.id = id;
-    // The secret kept as it is only while it still means what it was saved as (SNA5), and a
-    // password given only to an encrypted channel never goes out over plain FTP (X15CRY-4).
+    // The secret kept as it is only while it still means what it was saved as, and a
+    // password given only to an encrypted channel never goes out over plain FTP.
     if password.is_none() && stored.is_some_and(|s| !site.keeps_secret_of(&s)) {
         password = Some(String::new());
     }
-    // 2. The keychain, outside the lock (review FR-5).
+    // 2. The keychain, outside the lock.
     let (mut wrote, mut forgot) = (false, false);
     if let Some(pw) = password {
         let id = site.id.clone();
@@ -311,7 +311,7 @@ pub async fn site_save(
             _ => return Err(AppError::Msg("Another window saved a site with the same id at this moment; save again".into())),
         }
         if forgot {
-            c.password_gone(&saving.id); // a duplicate this build cannot read (FR3-3)
+            c.password_gone(&saving.id); // a duplicate this build cannot read
         }
         store.save_sites(&c)?;
         Ok(saving)
@@ -359,12 +359,12 @@ pub async fn site_touch(state: &Core, id: String, last_remote: String, last_loca
 /// The site stays until its password is gone: an orphan in the keychain that nobody is told
 /// about is worse than an error the user can retry. A delete never writes a list it did not
 /// read: on a damaged file, the file is kept aside and the user is told the site is not in the
-/// new list (review FR-2). The keychain is outside the lock (FR-5). A site that is not in the
+/// new list. The keychain is outside the lock. A site that is not in the
 /// list any more (another window deleted it, a sync tool replaced the file) still has its
-/// password removed, or nothing would ever name it again (FR2-4). One that is there only as an
-/// entry this build cannot read is still a site, and keeps its password (FR2-1). A readable
+/// password removed, or nothing would ever name it again. One that is there only as an
+/// entry this build cannot read is still a site, and keeps its password. A readable
 /// site with such a duplicate (same id): the readable one owns the password, both go, and the
-/// duplicate stays in the file with `has_password` false (FR3-3).
+/// duplicate stays in the file with `has_password` false.
 pub async fn site_delete(state: &Core, id: String) -> Result<()> {
     let probe = id.clone();
     let there = with_store(state, move |store| {
@@ -388,7 +388,7 @@ pub async fn site_delete(state: &Core, id: String) -> Result<()> {
         }
         let before = c.sites.len();
         c.sites.retain(|s| s.id != id);
-        // A duplicate this build cannot read keeps its place, without the password (FR3-3).
+        // A duplicate this build cannot read keeps its place, without the password.
         let twin = c.password_gone(&id);
         if c.sites.len() == before && !twin {
             return Ok(());
@@ -413,12 +413,12 @@ pub async fn connect(
         let owner = id.clone();
         let got = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>)> {
             let store = store(&dir, &host)?;
-            // A key without a passphrase has nothing in the keychain (C1-F10-8).
+            // A key without a passphrase has nothing in the keychain.
             let key_site = site.protocol == Protocol::Sftp && !site.key_path.is_empty();
             let password = match password {
                 Some(p) => p,
                 // A secret saved as something else is never sent as this site's secret: a key's
-                // passphrase never goes to a server as a password (SNA5). Not even read.
+                // passphrase never goes to a server as a password. Not even read.
                 None if site.stored_secret() != site.wants_secret() => {
                     if site.has_password && !key_site {
                         return Err(AppError::SecretUnavailable("it was saved as the SFTP key's passphrase".into()));
@@ -479,7 +479,7 @@ pub async fn connect(
         }
     };
     // Pins from before the key algorithm was stored get it on their first matching connect,
-    // so later connects ask for that key type first (C1-F06-1).
+    // so later connects ask for that key type first.
     if let (Protocol::Sftp, Some(pin), Some(entry)) = (&site.protocol, known, fingerprint)
         && state.upgrade_pins.load(Ordering::Relaxed)
         && crate::protocol::sftp::pin_needs_upgrade(&pin, &entry)
@@ -594,7 +594,7 @@ fn sweep_copies(state: &Core, session: Option<&str>) -> Vec<EditChanged> {
             _ => {
                 // Still held (Busy): the copy stays listed and is tried again, at exit if the
                 // session is over; a file the user saved beside it is named now, while the
-                // session's end can still say so (RVA4-1).
+                // session's end can still say so.
                 let (stays, others) = match remove_copy(state, p) {
                     Removal::Done => (false, Vec::new()),
                     Removal::Busy(others) => (true, others),
@@ -618,7 +618,7 @@ fn sweep_copies(state: &Core, session: Option<&str>) -> Vec<EditChanged> {
 
 /// The names of the edit copies holding edits the server never got: the ones the session's end
 /// and the exit keep (the comparison `sweep_copies` keeps a copy by). Read only, for the
-/// question asked before a quit (RVA5-2).
+/// question asked before a quit.
 pub fn unsent_copies(state: &Core) -> Vec<String> {
     let copies = state.copies.lock().unwrap();
     let mut names: Vec<String> = copies
@@ -635,8 +635,8 @@ enum Removal {
     /// The copy, its part file and its folder are gone.
     Done,
     /// The copy could not go (an editor still holds it): it goes with the next sweep. Nothing
-    /// is removed; these are the files beside it that are not the editor's, the user's (RVA3-2),
-    /// named by the sweep (RVA4-1).
+    /// is removed; these are the files beside it that are not the editor's, the user's,
+    /// named by the sweep.
     Busy(Vec<PathBuf>),
     /// Something else is in the copy's folder, such as a file the user saved there with Save
     /// As: nothing is removed, and these are the other things.
@@ -651,10 +651,10 @@ fn part_of(local: &Path) -> PathBuf {
 
 /// Whether `name` is the lock or backup file an editor makes beside `file`, the one it has
 /// open: `<file>~` (Emacs and others), Vim's `.<file>.sw?` (`<file>.sw?` when `file` already
-/// starts with a dot: `.htaccess.swp`, RVA3-3), LibreOffice's `.~lock.<file>#`, Word's `~$` and
+/// starts with a dot: `.htaccess.swp`), LibreOffice's `.~lock.<file>#`, Word's `~$` and
 /// the tail of `<file>` (it drops up to two leading characters). Those are the editor's, not
-/// files the user saved (RVA2). Only a name built from that file counts: one that merely looks
-/// like it (`notes~`) is the user's (RVA2-1). Case-blind, as Windows names are.
+/// files the user saved. Only a name built from that file counts: one that merely looks
+/// like it (`notes~`) is the user's. Case-blind, as Windows names are.
 fn editor_file_of(name: &str, file: &str) -> bool {
     let (n, f) = (name.to_lowercase(), file.to_lowercase());
     let swap = |r: Option<&str>| r.and_then(|r| r.strip_prefix(".sw")).is_some_and(|r| r.chars().count() == 1);
@@ -664,21 +664,21 @@ fn editor_file_of(name: &str, file: &str) -> bool {
 }
 
 /// The file in each copy's folder that names the copy, written when the copy is made, so the
-/// sweeps never have to guess which file is the copy (RVA3-1). It starts with U+FFFD, which no
+/// sweeps never have to guess which file is the copy. It starts with U+FFFD, which no
 /// copy's name can hold (`safe_name` refuses it), so it never takes a server file's place.
 /// Hidden, so the editor's Save As does not show it.
 const COPY_MARKER: &str = "\u{FFFD}vibeftp-copy";
 
 /// Beside the marker, in the folder of a copy that a session's end or the exit kept for edits
 /// the server never got ("kept here", says the toast): the week-old sweep keeps such a folder for
-/// good (review 52-A4, outside its range). Same rules as the marker: U+FFFD first, so no copy can
+/// good (outside its range). Same rules as the marker: U+FFFD first, so no copy can
 /// have its name; hidden; never counted or named; a failed write is only logged.
 const KEEP_MARKER: &str = "\u{FFFD}vibeftp-keep";
 
 /// In each session folder: a hidden file this process makes with the folder and holds open,
 /// sharing nothing, until the process ends (not the session: copies a session that ended keeps
 /// listed for the exit are covered too). The start-up sweep of another window cannot open it,
-/// so it never sweeps a live session's folder (RVA5-1); after a crash nobody holds it, and the
+/// so it never sweeps a live session's folder; after a crash nobody holds it, and the
 /// folder is swept as before. Same rules as the markers: U+FFFD first, so no copy can have its
 /// name; hidden; never counted or named (it is in the session folder, not a copy's); a failed
 /// make is only logged, and that session's folder is then swept as before.
@@ -736,7 +736,7 @@ fn remove_session_dir(dir: &Path, held: Option<&Mutex<Vec<(PathBuf, std::fs::Fil
 /// Write the copy's name into its folder's marker. Best effort: a folder without one is swept
 /// as an older version's (`sweep_old_session`), which keeps more, never less, while the copy is
 /// in it: it goes only with the copy alone (and part files), where a marked folder also lets the
-/// copy's editor files go (RVA4-2: no file of the user's under a plain name goes in either).
+/// copy's editor files go (no file of the user's under a plain name goes in either).
 fn write_marker(dir: &Path, name: &str) {
     write_note(dir, COPY_MARKER, name);
 }
@@ -761,10 +761,10 @@ fn write_note(dir: &Path, file: &str, name: &str) {
 }
 
 /// Whether a file is an Office-style temporary file: a name that starts with `~` (Word's
-/// `~WRL0001.tmp` and `~$` files) and the hidden or temporary attribute (RVA3-2). The attribute
+/// `~WRL0001.tmp` and `~$` files) and the hidden or temporary attribute. The attribute
 /// alone never makes a file the editor's: a hidden file under a plain name is the user's, kept
-/// and named (RVA4-2). A file both hidden and system (`Thumbs.db`, `desktop.ini`) is the
-/// system's, whatever its name: not named, and it goes with the copy (RVA5-4).
+/// and named. A file both hidden and system (`Thumbs.db`, `desktop.ini`) is the
+/// system's, whatever its name: not named, and it goes with the copy.
 fn editor_temp(e: &std::fs::DirEntry) -> bool {
     #[cfg(windows)]
     {
@@ -813,12 +813,12 @@ fn held(_local: &Path) -> bool {
 /// Remove an edit copy and its half-downloaded part, by name, then its per-file folder, and
 /// the session and host folders if that left them empty. A folder is only ever removed empty:
 /// when anything else is in it (the editor's Save As opens there), all of it stays and is
-/// named (FEA4). A copy its editor still holds is Busy whatever is beside it: nothing is
-/// removed, it stays listed and is tried again later (RVA3-2), and the files beside it that are
-/// not the editor's are named as the user's (RVA4-1, as RVA2-4 wanted). The editor's own lock
-/// and backup files of the copy (by name, RVA2, RVA2-1; or a hidden or temporary `~` file,
-/// RVA3-2, RVA4-2; or a hidden system file, RVA5-4) are not counted, and go with it, and so do
-/// the folder's marker (RVA3-1) and any keep marker.
+/// named. A copy its editor still holds is Busy whatever is beside it: nothing is
+/// removed, it stays listed and is tried again later, and the files beside it that are
+/// not the editor's are named as the user's. The editor's own lock
+/// and backup files of the copy (by name; or a hidden or temporary `~` file;
+/// or a hidden system file) are not counted, and go with it, and so do
+/// the folder's marker and any keep marker.
 fn remove_copy(state: &Core, local: &Path) -> Removal {
     let Some(dir) = local.parent() else { return Removal::Busy(Vec::new()) };
     let part = part_of(local);
@@ -838,8 +838,8 @@ fn remove_copy(state: &Core, local: &Path) -> Removal {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Removal::Done,
         Err(_) => return Removal::Busy(Vec::new()),
     };
-    // Held: the files of the user's beside it are named now (RVA4-1); the copy itself waits
-    // until it is let go (RVA3-2).
+    // Held: the files of the user's beside it are named now; the copy itself waits
+    // until it is let go.
     if held(local) {
         return Removal::Busy(others);
     }
@@ -890,8 +890,8 @@ fn discard_copy(state: &Core, session: &str, local: &str) {
 
 /// At exit: cancel every transfer, stop every watcher and delete the edit copies whose bytes
 /// the server has. What stays is told to nobody here: the window is already gone, and the log
-/// lines die with it (a known limit, RVA4-1). Unsent edits of a file open for editing are named
-/// by the question before the quit (`unsent_copies`, RVA5-2); files saved beside a copy are not.
+/// lines die with it (a known limit). Unsent edits of a file open for editing are named
+/// by the question before the quit (`unsent_copies`); files saved beside a copy are not.
 pub fn on_exit(state: &Core) {
     // A quit the user confirmed cuts the transfers short. An FTP file runs as one blocking task
     // that only stops at its cancel flag, and the runtime's shutdown would wait for it to finish.
@@ -908,7 +908,7 @@ pub fn on_exit(state: &Core) {
 
 /// Edit copies left behind by a crash: session folders untouched for a week go. Also the
 /// folder older versions kept them in, under %TEMP%: nothing is saved there any more, so its
-/// week-old folders go whole, in whichever layout those versions wrote (RVA9).
+/// week-old folders go whole, in whichever layout those versions wrote.
 pub fn sweep_old_copies(state: &Core) {
     sweep_old_in(&[edit_root(state)], false);
     sweep_old_in(&[std::env::temp_dir().join("VibeFTP")], true);
@@ -950,19 +950,19 @@ fn sweep_old_in(roots: &[PathBuf], whole: bool) {
 
 /// A week-old session folder. Each copy's folder goes when it holds no more than the copy, the
 /// app's part file, the marker and the editor's own lock and backup files of the copy
-/// (`editor_file_of`, RVA2; or a hidden or temporary `~` file or a hidden system file,
-/// `editor_temp`, RVA4-2, RVA5-4). The copy
-/// is the file the marker names (RVA3-1): anything else (a file saved next to the copy, a
+/// (`editor_file_of`; or a hidden or temporary `~` file or a hidden system file,
+/// `editor_temp`). The copy
+/// is the file the marker names: anything else (a file saved next to the copy, a
 /// look-alike such as `notes~`, the user's `index.php` beside a copy `index.php~`) keeps the
 /// folder whole, and the session folder with it. A folder with the keep marker (a copy kept for
 /// unsent edits, `KEEP_MARKER`) stays for good while the copy it names is in it; without that
-/// copy it is a plain marked folder, the keep marker going with the marker (RVA5-3). A folder
+/// copy it is a plain marked folder, the keep marker going with the marker. A folder
 /// with no marker (made by a version
 /// before it) goes only when it holds exactly one file besides part files, and that file is not
 /// named like any editor's file; any other stays. The copy and part files go first, the editor's
-/// files and the marker only once those did. Folders are only ever removed empty (FEA4). A live
+/// files and the marker only once those did. Folders are only ever removed empty. A live
 /// session's folder (a process holds its `LIVE_MARKER`) is left whole; a marker nobody holds (a
-/// crash) goes with the folder (RVA5-1).
+/// crash) goes with the folder.
 fn sweep_old_session(dir: &Path) {
     let live = match open_live(dir) {
         Ok(f) => Some(f),
@@ -981,7 +981,7 @@ fn sweep_old_session(dir: &Path) {
         }
         let name = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().into_owned();
         // The keep marker holds while the copy it names is still there (unreadable: it holds).
-        // Once the user moved or deleted that copy, the folder is a plain marked one (RVA5-3).
+        // Once the user moved or deleted that copy, the folder is a plain marked one.
         let keeps = |k: &std::fs::DirEntry| match std::fs::read_to_string(k.path()) {
             Ok(kept) => files.iter().any(|e| name(e).to_lowercase() == kept.to_lowercase()),
             Err(_) => true,
@@ -1054,14 +1054,14 @@ pub fn trust_certificate(state: &Core, host: String, port: u16, fingerprint: Str
 
 /// Whether this host's key (`cert`: its FTPS certificate) was pinned in a kept copy of a damaged
 /// known_hosts.json and is not pinned now: then its first-connection prompt says it was
-/// trusted before (review FR-4, FR2-2). Other hosts get the usual prompt.
+/// trusted before. Other hosts get the usual prompt.
 pub fn pinned_before(state: &Core, host: String, port: u16, cert: bool) -> Result<Option<PinnedBefore>> {
     let key = if cert { format!("ftps:{host}:{port}") } else { format!("{host}:{port}") };
     Ok(Store::new(&state.paths.config)?.pinned_before(&key))
 }
 
 /// Every kept copy of a damaged sites.json or known_hosts.json, with its notice: each window
-/// tells about the ones it has not told about yet (review FR2-6).
+/// tells about the ones it has not told about yet.
 pub fn set_aside_copies(state: &Core) -> Result<Vec<Kept>> {
     Store::new(&state.paths.config)?.kept_copies()
 }
@@ -1255,9 +1255,9 @@ pub async fn remote_mkdir(state: &Core, session: String, path: String) -> Result
 }
 
 /// `seen`: the row the user confirmed. What is at `path` must still be it (servers have no
-/// stable ids: the same kind, and a file's size and date), or nothing is deleted (review
-/// SOL-FTP-2). `looks`: shared by the rows of one delete, so each folder is read once for all
-/// of them (review R-SOL-2).
+/// stable ids: the same kind, and a file's size and date), or nothing is deleted.
+/// `looks`: shared by the rows of one delete, so each folder is read once for all
+/// of them.
 pub async fn remote_delete(
     state: &Core,
     session: String,
@@ -1271,8 +1271,8 @@ pub async fn remote_delete(
 }
 
 /// `remote_delete` on `s`, a folder's walk held to `bounds`. One count for the whole delete,
-/// across `browse`'s retry (RF1-2): whatever error it ends in says what went before it, once
-/// (RL5-1): a walk's refusal or bound, a connection error once no retry is left, a redial the
+/// across `browse`'s retry: whatever error it ends in says what went before it, once:
+/// a walk's refusal or bound, a connection error once no retry is left, a redial the
 /// server refuses, the retry's own look failing or finding the folder changed. "Nothing was
 /// deleted" only when nothing was.
 pub(crate) async fn delete_on(
@@ -1297,7 +1297,7 @@ pub(crate) async fn delete_on(
                     return Err(AppError::Msg(if tally.removed() == 0 { format!("{why}; nothing was deleted") } else { why }));
                 }
                 if is_dir {
-                    // A link where a folder was named goes as the link itself (review R2-4).
+                    // A link where a folder was named goes as the link itself.
                     r.remove_dir_all_in(&p, &looks, bounds, &tally).await
                 } else {
                     r.remove_file(&p).await
@@ -1313,9 +1313,9 @@ pub(crate) async fn delete_on(
 }
 
 /// `replace`: the row of the target the user agreed to replace (`None`: a plain rename, which
-/// never replaces anything); another object there now is not replaced (review SOL-FTP-2).
+/// never replaces anything); another object there now is not replaced.
 /// `looks`: shared by the moves of one action, so the target folder is read once for all of
-/// them (review R-SOL-2).
+/// them.
 pub async fn remote_rename(
     state: &Core,
     session: String,
@@ -1579,7 +1579,7 @@ pub async fn local_list(path: String) -> Result<Vec<Entry>> {
 }
 
 /// The listing, and how many items it leaves out because their names are not valid Unicode
-/// (no action may land on them; the pane says how many there are, review FR-10).
+/// (no action may land on them; the pane says how many there are).
 pub async fn local_list_counted(path: String) -> Result<(Vec<Entry>, usize)> {
     blocking(move || local_list_sync(&path)).await
 }
@@ -1665,7 +1665,7 @@ pub async fn local_mkdir(path: String) -> Result<()> {
 }
 
 /// What `path` is now (a link itself, not its target): taken when a delete or replace question
-/// is shown, checked again right before the item goes (review SOL-FTP-2).
+/// is shown, checked again right before the item goes.
 pub async fn local_identity(path: String) -> Result<LocalId> {
     blocking(move || Ok(crate::identity::of(&verbatim(&path))?)).await
 }
@@ -1698,7 +1698,7 @@ pub async fn local_delete(path: String, is_dir: bool, seen: LocalId) -> Result<(
 /// Rename never replaces an existing file unless the user agreed to replace it (Windows'
 /// rename would, silently). Renaming a file onto itself with different casing is fine.
 /// `replace`: the target the user agreed to replace (`None`: a plain rename); another file
-/// there now (or none) is not replaced (review SOL-FTP-2).
+/// there now (or none) is not replaced.
 pub async fn local_rename(from: String, to: String, replace: Option<LocalId>) -> Result<()> {
     // A move keeps the name it has, whatever it is; only a new name is checked.
     if Path::new(&from).file_name() != Path::new(&to).file_name() {
@@ -1744,7 +1744,7 @@ pub async fn local_same_file(a: String, b: String) -> bool {
 
 /// File types Windows would *run* (or install, mount, apply) rather than open for viewing/editing,
 /// and pages a browser would show (a phish, or an NTLM leak through a link). Two layers: this
-/// list, and whatever Windows itself rates dangerous (`AssocIsDangerous`, review SNA2).
+/// list, and whatever Windows itself rates dangerous (`AssocIsDangerous`).
 fn runs_code(path: &str) -> bool {
     const RISKY: &[&str] = &[
         "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi",
@@ -1753,7 +1753,7 @@ fn runs_code(path: &str) -> bool {
         "search-ms", "xll", "diagcab", "iso", "vhdx", "rdp", "vhd", "img", "theme", "themepack",
         "deskthemepack", "msstyles", "diagcfg", "diagpkg", "psc1", "ppkg", "msu", "xbap", "xaml", "vsto",
         "mam", "mde", "accde", "wcx", "hlp", "ws", "wsc", "sct", "ps1xml", "mst", "website", "gadget",
-        // SNA2: run at once by their handlers (the Python launcher, Java Web Start, Windows Sandbox),
+        // Run at once by their handlers (the Python launcher, Java Web Start, Windows Sandbox),
         // a search location that can point at another host, pages and web archives a browser
         // shows, and the rest of the family of types already listed.
         "pyz", "pyzw", "pyc", "pyo", "jnlp", "wsb", "searchconnector-ms", "htm", "html", "xhtml", "xht",
@@ -1766,7 +1766,7 @@ fn runs_code(path: &str) -> bool {
 }
 
 /// Windows' own answer for a file type: its built-in list of dangerous types, plus any type
-/// registered as always unsafe (`FTA_AlwaysUnsafe`) and the policy's own (SNA2).
+/// registered as always unsafe (`FTA_AlwaysUnsafe`) and the policy's own.
 #[cfg(windows)]
 fn windows_rates_dangerous(ext: &str) -> bool {
     let wide: Vec<u16> = format!(".{ext}").encode_utf16().chain(Some(0)).collect();
@@ -1964,11 +1964,11 @@ pub async fn transfer(
     // (a change made during the upload then still counts as unsent).
     let edit_sig = if state.copies.lock().unwrap().get(&src).is_some_and(edit_of) { sig_of(Path::new(&src)) } else { None };
     // And the server's file as last seen: one that changed since (someone else saved it) is
-    // asked about like any other overwrite, never replaced unasked (FEA2).
+    // asked about like any other overwrite, never replaced unasked.
     let edit_was = state.copies.lock().unwrap().get(&src).filter(|c| edit_of(c)).map(|c| c.server);
     let mut edit_now = Server::Unknown;
     // An edit save's question has no Resume: my copy's tail behind their head would be neither
-    // version, and it would count as sent. A Resume answer for one is taken as Overwrite (RVA4).
+    // version, and it would count as sent. A Resume answer for one is taken as Overwrite.
     if edit_was.is_some() {
         let ask = ctx.ask.clone();
         ctx.ask = Arc::new(move |c: Conflict| {
@@ -1991,8 +1991,8 @@ pub async fn transfer(
         // The lease is the only standing reference to the link besides its slot: the
         // pool's "nobody else is on it" check counts on exactly those two.
         let mut lease = sess.lease().await?;
-        // Nothing to compare with (the last look failed): the save goes up as before FEA2, and
-        // the look after it is the next reading (RVA6).
+        // Nothing to compare with (the last look failed): the save goes up unchecked, and
+        // the look after it is the next reading.
         if let Some(Server::Seen(was)) = edit_was {
             match server_look(&sess, &mut lease, &dst).await? {
                 Server::Seen(now) if now != was => {
@@ -2013,7 +2013,7 @@ pub async fn transfer(
                 Err(e) if e.is_connection_error() && !ctx.cancelled() => {
                     // Keep going while files complete or the in-flight file grows between
                     // drops; give up after a few attempts that made no progress at all. A
-                    // download started over from zero is no progress, however far it got (RVA1).
+                    // download started over from zero is no progress, however far it got.
                     let ((sent, restarted), done) = (sent_now(), ctx.done.lock().unwrap().len());
                     let progressed = done > before.0 || (sent > before.1 && !(dir == "download" && restarted));
                     if progressed {
@@ -2126,7 +2126,7 @@ fn sanitize(s: &str) -> String {
 
 /// Where edit copies live: the app's own per-user folder (owner-only on a stock profile, and
 /// removed with the app's data), not the shared temp folder. Public for the quit question,
-/// which says where kept copies stay (RVA6-2); reading it changes nothing.
+/// which says where kept copies stay; reading it changes nothing.
 pub fn edit_root(state: &Core) -> PathBuf {
     state.paths.local_data.join("edit")
 }
@@ -2159,7 +2159,7 @@ pub async fn edit_open(
         .join(sanitize(&session))
         .join(format!("{:016x}", h.finish()));
     tokio::fs::create_dir_all(&dir).await?;
-    // Held until the process ends: no other window's sweep takes this live session (RVA5-1).
+    // Held until the process ends: no other window's sweep takes this live session.
     if let Some(session_dir) = dir.parent() {
         hold_session(state, session_dir);
     }
@@ -2167,7 +2167,7 @@ pub async fn edit_open(
     if local.parent() != Some(dir.as_path()) {
         return Err(AppError::Msg("Refusing to write outside the edit folder".into()));
     }
-    // The copy's name, written down for the sweeps (RVA3-1).
+    // The copy's name, written down for the sweeps.
     write_marker(&dir, &name);
     let key = format!("{session}|{}", local.to_string_lossy());
     // The queue writing this file (or a folder above it) right now: the copy would be the
@@ -2239,7 +2239,7 @@ async fn edit_open_run(
             name: name.to_string(),
         }));
         // The mark goes on before the new watcher takes its baseline: writing the stream moves
-        // the file's modified time, which a watcher started first would take for a save (APA1).
+        // the file's modified time, which a watcher started first would take for a save.
         mark_copy(&local_str, &sess.site);
         rewatch();
         open_in_editor(state, &local_str)?;
@@ -2277,7 +2277,7 @@ async fn edit_open_run(
             return Err(e);
         }
     };
-    // Marked before the copy's signature and the watcher's baseline are taken (APA1).
+    // Marked before the copy's signature and the watcher's baseline are taken.
     mark_copy(&local_str, &sess.site);
     state.copies.lock().unwrap().insert(
         local_str.clone(),
@@ -2348,9 +2348,9 @@ async fn edit_download(sess: &Arc<Session>, path: &str, part: &Path, ctx: &Ctx) 
 
 /// Every copy handed to an app carries the Mark of the Web, written again before the hand-off
 /// (an editor's save may have replaced the file without it), so SmartScreen and Office Protected
-/// View treat it as from the internet (SNA2). Writing the stream moves the file's modified time,
+/// View treat it as from the internet. Writing the stream moves the file's modified time,
 /// so it is written before the copy's signature and its watcher's baseline are taken, never after:
-/// a watcher started first saw the mark as a save and uploaded every opened file back (APA1).
+/// a watcher started first saw the mark as a save and uploaded every opened file back.
 fn mark_copy(local: &str, site: &Site) {
     crate::protocol::mark_downloaded(Path::new(local), crate::protocol::host_url(site).as_deref().unwrap_or(""));
 }

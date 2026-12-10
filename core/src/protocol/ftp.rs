@@ -25,12 +25,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// command replies and, for a listing, the listing too (whose own deadline is shorter). A
 /// transfer counts its command phases only, not the data. A reply that trickles in a byte a
 /// minute keeps every read inside `IO_TIMEOUT`, so without this it held the link, and
-/// disconnect behind it, for ever (IN-VibeFTP-4).
+/// disconnect behind it, for ever.
 const OP_DEADLINE: Duration = Duration::from_secs(600);
 /// Dial to logged in: TLS, USER/PASS, FEAT, the start folder. (Three seconds in this crate's
 /// unit tests, whose servers are on loopback, so the trickling greeting's test is quick.)
 const LOGIN_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
-/// How long a folder's listing stands in for a look at one of its names (review R-SOL-1).
+/// How long a folder's listing stands in for a look at one of its names.
 const RECENT: Duration = Duration::from_secs(2);
 
 /// Recent complete listings by folder: when taken, and the rows.
@@ -93,7 +93,7 @@ struct Inner {
     size: Option<bool>,
     /// Complete folder listings of the last `RECENT` seconds, shared by the links of a session
     /// (`share_listings`): what an upload onto a free-looking name checks against on a server
-    /// without SIZE (review R-SOL-1).
+    /// without SIZE.
     recent: Recent,
     /// Pure-FTPd cuts listings at `max_ls_files` (10,000 by default) and still answers 226.
     pure_ftpd: bool,
@@ -107,7 +107,7 @@ struct Inner {
     watch: Watch,
 }
 
-/// A deadline over the control link (IN-VibeFTP-4). Armed while an operation waits for its
+/// A deadline over the control link. Armed while an operation waits for its
 /// replies, with the socket that operation reads; when the deadline passes, that socket is shut
 /// down, so the blocked read fails at once, the link is let go, and it is marked dead (the pool
 /// redials). One sleeping thread per link, gone with the link.
@@ -303,8 +303,8 @@ impl FtpConn {
     }
 
     /// `with` for a file transfer. A transfer sharing this link waits here while another file
-    /// runs on it: its cancel must end that wait at once, not when that file is done
-    /// (C2-F02-4). Once it has the link, the closure's own checks handle a cancel; the waiting
+    /// runs on it: its cancel must end that wait at once, not when that file
+    /// is done. Once it has the link, the closure's own checks handle a cancel; the waiting
     /// thread left behind finds the flag set and lets go without touching the link.
     async fn with_ctx<F, R>(&self, ctx: &Ctx, f: F) -> Result<R>
     where
@@ -505,7 +505,7 @@ impl FtpConn {
                 // A resume is checked on the date too: MDTM where MLST would not say.
                 _ if offset > 0 && seen.source.is_some() => (size_of(i, &name)?, mdtm_of(i, &name)?),
                 // So is the first read, so a rerun after a dead link tells a replaced file by its
-                // date too (review RVA2-6). Only where SIZE answered, as `stat` asks MDTM: its
+                // date too. Only where SIZE answered, as `stat` asks MDTM: its
                 // reading is what the rerun compares with.
                 _ => match size_of(i, &name)? {
                     Some(size) => (Some(size), mdtm_of(i, &name)?),
@@ -513,7 +513,7 @@ impl FtpConn {
                 },
             };
             // The offset was chosen for the file the decision saw: continuing another one here
-            // would put its tail behind that file's head (review SOL-FTP-3).
+            // would put its tail behind that file's head.
             if let Some(was) = seen.source.filter(|_| offset > 0)
                 && !super::same_source(was, reported, modified)
             {
@@ -614,7 +614,7 @@ impl FtpConn {
                     return Err(AppError::Cancelled);
                 }
                 // A server that announced the size stops there: more would fill the disk with
-                // what was never asked for (IN-VibeFTP-3).
+                // what was never asked for.
                 if let Some(t) = total.filter(|&t| done + n as u64 > t) {
                     drop_link(i, stream, "the server sent more than it announced");
                     return Err(oversized(&name, t));
@@ -705,15 +705,15 @@ impl FtpConn {
             } else {
                 if fresh != Fresh::No {
                     // FTP has no exclusive create: STOR replaces whatever holds the name now, so
-                    // look right before it, on this link (review SOL-FTP-1, R-SOL-1).
+                    // look right before it, on this link.
                     look_free(i, &dir, &full, &name)?;
                 }
                 (i.ftp.put_with_stream(&name)?, false)
             };
             arm_data_timeouts(&stream);
             // The session's recent listing of the folder has this name from now on: another
-            // upload of it must not take it for free (review R-SOL-1). Its size and date are not
-            // known yet (0, 0): a decision about it asks rather than resume (review R2-5).
+            // upload of it must not take it for free. Its size and date are not
+            // known yet (0, 0): a decision about it asks rather than resume.
             wrote_to(i, &dir, Some(Entry { name: name.clone(), path: full.clone(), is_dir: false, is_link: false, size: 0, modified: 0, mode: None }));
             *ctx.inflight.lock().unwrap() = Some((key, offset, false));
             if restarted {
@@ -860,7 +860,7 @@ fn open_with(site: &Site, password: &str, tls13: bool, verifier: &Arc<PinnedCert
         Some(p) => p,
         None => return Err(last_err.map(AppError::Io).unwrap_or(AppError::NotConnected)),
     };
-    // The login has an overall deadline too (IN-VibeFTP-4): a greeting or a reply that trickles
+    // The login has an overall deadline too: a greeting or a reply that trickles
     // in never holds the connect for ever.
     // `keep` holds the socket open until the watch is disarmed, whatever `login` drops.
     let dead = Arc::new(AtomicBool::new(false));
@@ -878,7 +878,7 @@ fn open_with(site: &Site, password: &str, tls13: bool, verifier: &Arc<PinnedCert
     drop(keep);
     match r {
         Err(_) if fired => Err(too_slow("log in", LOGIN_DEADLINE)),
-        // A login that got through past its deadline is refused too (review RB2): the watch
+        // A login that got through past its deadline is refused too: the watch
         // marked that link dead, or ran too late (or its cut missed) to stop the wait.
         Ok(_) if fired || started.elapsed() >= LOGIN_DEADLINE => Err(too_slow("log in", LOGIN_DEADLINE)),
         r => r,
@@ -1042,27 +1042,27 @@ fn mlst_in(i: &mut Inner, full: &str, name: &str) -> Result<Option<Option<Entry>
 }
 
 /// The words of an MLST 550 that say there is no such file; any other 550 proves nothing.
-/// "cannot be listed" is ProFTPD's (mod_facts `facts_mlst`, review R3-1): it sends it when
+/// "cannot be listed" is ProFTPD's (mod_facts `facts_mlst`): it sends it when
 /// `facts_mlinfo_get` fails, which is an lstat of the path that failed (ENOENT; or EACCES on a
 /// folder on the way, ELOOP, ENAMETOOLONG, ENOTDIR, which make STOR's open of the same path fail
 /// the same way), a link whose target does not stat, or a link that cannot be read. Such a link
 /// is there, but STOR is refused on it (`xfer_pre_stor` counts it as existing: "Overwrite
 /// permission denied" or "Not a regular file"), or writes through it with `TransferOptions
-/// AllowSymlinkUpload`, and MLSD hides it too, so the listing would say "free" all the same
-/// (review R4-3). Its `<Limit>` refusal is another text ("path: Permission denied"),
+/// AllowSymlinkUpload`, and MLSD hides it too, so the listing would say "free" all the
+/// same. Its `<Limit>` refusal is another text ("path: Permission denied"),
 /// a hidden path an empty 250 list. Pure-FTPd says "Can't check for file existence" for every
 /// stat failure, a denied one too, so it is not here: Pure-FTPd goes on to SIZE and the listing.
 const ABSENT: [&str; 6] = ["not exist", "no such", "not found", "cannot find", "can't find", "cannot be listed"];
 
 /// Whether a 550 to MLST of `full` says there is no such file, read on the server's own words
-/// only (review R3-2). ProFTPD and Serv-U echo the path in the reply (`550 /box/Not Found.html:
+/// only. ProFTPD and Serv-U echo the path in the reply (`550 /box/Not Found.html:
 /// Permission denied`). The rule is that a phrase inside the path never counts: such a reply proves
 /// nothing and the name goes on to SIZE and the listing. The verbatim echo of `full` is also cut
 /// out (any case), so a phrase that straddles its edge proves nothing either; `full` starts with
-/// `/` and cannot sit inside the server's own words. The bare name is not cut (review R4-1): `a`
+/// `/` and cannot sit inside the server's own words. The bare name is not cut: `a`
 /// or `list` would cut the server's words. So a server that echoes only the bare name can still
 /// finish a phrase with it (name `no`, `550 no such entry: Permission denied`); no known server
-/// does (cleanup review C-4).
+/// does.
 fn says_absent(reply: &str, full: &str) -> bool {
     let sent = full.to_lowercase();
     let own = if sent.is_empty() { reply.to_lowercase() } else { reply.to_lowercase().replace(&sent, "\n") };
@@ -1166,7 +1166,7 @@ fn guard_twin(i: &mut Inner, path: &str) -> Result<()> {
 
 /// Right before STOR creates `name` in the working folder `dir`, which a listing showed free:
 /// `Ok` only when the server shows it still is, `NameTaken` with what is there (or `now: None`
-/// when the server will not say). "Free" is proven, never inferred (review R2-1, R2-2): by an
+/// when the server will not say). "Free" is proven, never inferred: by an
 /// MLST the server answers "no such file" (`mlst_in`), or by a complete listing of the folder
 /// (the session's own if it is under `RECENT` old) without the name. In order: MLST where the
 /// server has it (one command either way); SIZE, where 213 is a file there (a 550 says nothing,
@@ -1325,7 +1325,7 @@ fn size_of(i: &mut Inner, name: &str) -> Result<Option<u64>> {
 /// Read a listing through the data channel, tolerating servers that close the
 /// TLS data socket without close_notify (rustls reports UnexpectedEof). Also returns the
 /// completion reply when it says the server cut the listing short.
-/// The listing is held to `i.bounds` as it arrives (IN-VibeFTP-1): rows, bytes, the length of a
+/// The listing is held to `i.bounds` as it arrives: rows, bytes, the length of a
 /// line, and an overall deadline. Past any of them the link is dropped (the server is still
 /// sending) and the listing fails; it is never returned as complete.
 fn read_listing(i: &mut Inner, cmd: &str, dir: &str) -> Result<(Vec<String>, Option<String>)> {
@@ -1497,7 +1497,7 @@ fn drop_link<T: suppaftp::TlsStream>(i: &mut Inner, stream: suppaftp::TransferSt
     log::warn!(target: "vibeftp", "FTP connection dropped: {why}");
 }
 
-/// A download that went past the size its server announced (IN-VibeFTP-3).
+/// A download that went past the size its server announced.
 pub(super) fn oversized(name: &str, size: u64) -> AppError {
     AppError::Msg(format!("{name}: the server sent more than the {size} bytes it announced; the download was stopped"))
 }
@@ -1766,7 +1766,7 @@ fn mlsd_line(line: &str) -> Option<(String, bool)> {
         let lower = fact.to_ascii_lowercase();
         // ProFTPD and Pure-FTPd print the mode as `0%o`: `00` for mode 0, `07`, `01777`.
         // suppaftp accepts exactly three or four digits, so re-emit it as four. A mode that
-        // carries the file type says "link" too (`0120777`; review R2-4).
+        // carries the file type says "link" too (`0120777`).
         if let Some(m) = lower.strip_prefix("unix.mode=")
             && (1..=7).contains(&m.len()) && m.bytes().all(|b| (b'0'..=b'7').contains(&b))
             && let Ok(v) = u32::from_str_radix(m, 8)
@@ -1924,7 +1924,7 @@ fn cert_fingerprint(der: &[u8]) -> String {
     russh::keys::ssh_key::Fingerprint::Sha256(bytes).to_string()
 }
 
-/// An FTPS fingerprint as people compare it (X15CRY-2): the certificate's SHA-256 in uppercase
+/// An FTPS fingerprint as people compare it: the certificate's SHA-256 in uppercase
 /// hex, a colon between bytes, as `openssl x509 -fingerprint -sha256` and FileZilla print it.
 /// Pins stay in `cert_fingerprint`'s form; this is for showing them only. Anything that isn't
 /// such a fingerprint is given back as it is.

@@ -8,12 +8,12 @@ pub enum AppError {
     #[error("{}", crate::logger::masked(.0))]
     Msg(String),
     /// A delete's error that already says how many items it deleted (a walk bound's sentence,
-    /// or an error given the count): `ops::delete_on` never adds the count to it again (RL5-1).
+    /// or an error given the count): `ops::delete_on` never adds the count to it again.
     #[error("{}", crate::logger::masked(.0))]
     Tallied(String),
     /// sites.json or known_hosts.json is sound JSON but not in a shape this build can read at
     /// all: it is left as it is and no change is made to it (`path`: the file, for a Show
-    /// button; review FR2-1).
+    /// button).
     #[error("{text}")]
     Unreadable { text: String, path: String },
     #[error("Transfer cancelled")]
@@ -29,7 +29,7 @@ pub enum AppError {
     /// The server presented a key of another type than the pinned one, although the pinned type
     /// was asked for first (`sftp::preferred_for`): an upgrade that dropped ssh-rsa looks like
     /// this, and so does an attacker in the middle with a key of their own type, so the UI treats
-    /// it as a changed key (X15CRY-1). `old` is the pin (`"<type> SHA256:…"`), `fingerprint`
+    /// it as a changed key. `old` is the pin (`"<type> SHA256:…"`), `fingerprint`
     /// the new key's.
     #[error("Host key for {host} changed to a {new_type} key! Expected {old}, got {fingerprint}")]
     HostKeyTypeChanged {
@@ -61,11 +61,11 @@ pub enum AppError {
     UnsentEdits(String),
     /// An upload that the folder's listing showed as new found the name taken when its first
     /// write was about to start (`now`: what is there, `None` when the server would not say).
-    /// The transfer decides about it as about any existing file (review SOL-FTP-1).
+    /// The transfer decides about it as about any existing file.
     #[error("{}: another file took this name on the server after its folder was listed", crate::logger::masked(.name))]
     NameTaken { name: String, now: Option<crate::types::Entry> },
     /// A resumed download found the server's file is not the one its offset was chosen for
-    /// (`size`, `modified`: what the server says now). Nothing was written (review SOL-FTP-3).
+    /// (`size`, `modified`: what the server says now). Nothing was written.
     #[error("{}: the file on the server changed since it was compared; nothing was written", crate::logger::masked(.name))]
     SourceChanged { name: String, size: Option<u64>, modified: u64 },
     /// A listing past the command line's memory budget (`Remote::list_bounded`; the window never

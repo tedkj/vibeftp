@@ -74,8 +74,8 @@ struct Drag {
 }
 
 /// The warning on the first-connection prompt of a server pinned in a kept copy of a damaged
-/// known_hosts.json (review FR2-2), or of any server while a kept copy no key can be read out
-/// of is recent (FR3-1). That prompt asks for an explicit choice (Ted, 2026-10-20).
+/// known_hosts.json, or of any server while a kept copy no key can be read out
+/// of is recent. That prompt asks for an explicit choice (Ted, 2026-10-20).
 pub fn trusted_before(p: &vibeftp_core::types::PinnedBefore, cert: bool, fingerprint: &str) -> String {
     let what = if cert { "certificate" } else { "key" };
     let when = crate::format::when(p.at);
@@ -216,7 +216,7 @@ pub struct App {
     q_head: Cell<usize>,
     queue_model: Rc<QueueModel>,
     log_model: Rc<VecModel<LogRow>>,
-    /// The toasts on screen, edited row by row (X15RFTP-2): a toast that stays keeps its row, so
+    /// The toasts on screen, edited row by row: a toast that stays keeps its row, so
     /// a screen reader doesn't read it out again when another one comes or goes.
     toast_model: Rc<VecModel<ToastItem>>,
     /// Delivers the engine events queued right now (set by main; the tests have none).
@@ -316,7 +316,7 @@ fn log_row(l: &LogLine) -> LogRow {
 /// Makes `model` hold `want`, touching only the rows that differ: a row whose key is in both
 /// keeps its place in the model (its data is set only if it changed), so Slint keeps the item
 /// built for it. Replacing the whole model rebuilds every item, and a screen reader then reads a
-/// toast that stayed out again (X15RFTP-2).
+/// toast that stayed out again.
 pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, want: &[T], same: impl Fn(&T, &T) -> bool) {
     for i in (0..model.row_count()).rev() {
         if let Some(row) = model.row_data(i)
@@ -606,7 +606,7 @@ impl App {
         self.toast_kept(text, kind, action, false)
     }
 
-    /// A notice: an error toast that stays until the user dismisses it (review FR-1, FR-4).
+    /// A notice: an error toast that stays until the user dismisses it.
     pub fn notice(self: &Rc<Self>, text: impl Into<String>, show: Option<String>) -> i32 {
         self.toast_kept(text, ToastKind::Error, show.map(|p| ("Show".to_string(), p)), true)
     }
@@ -833,7 +833,7 @@ impl App {
             Event::Skipped(s) => self.on_skipped(s),
             Event::EditChanged(e) => self.on_edit_changed(e),
             Event::Notice { text, path } => {
-                // Told here: no other window tells about this kept copy again (FR2-6).
+                // Told here: no other window tells about this kept copy again.
                 if let Some(name) = path.as_deref().and_then(sites::kept_name) {
                     self.mark_told(name);
                 }
@@ -960,7 +960,7 @@ impl App {
         // A file still downloading for editing is a queue row, so it counts as a transfer. A save
         // the watcher has not announced yet only exists while its file is open for editing.
         // Edits the server never got stay on this computer: they count as work even with nothing
-        // open and nothing running (a failed save, then stop editing: RVA6-1).
+        // open and nothing running (a failed save, then stop editing).
         let (n, e) = (self.pending_count(), self.st.borrow().editing.len());
         let unsent = self.backend.unsent_edits();
         if n == 0 && e == 0 && unsent.is_empty() {
@@ -1036,7 +1036,7 @@ impl App {
                 break 'attempt;
             }
             // A key's passphrase is asked for only once the backend finds the key encrypted:
-            // most keys have none (C1-F10-8).
+            // most keys have none.
             let key_site = site.protocol == Protocol::Sftp && !site.key_path.is_empty();
             if !site.has_password && !key_site && !site.username.is_empty() && password.is_none() {
                 let Some((s, pw)) = self.ask_secret(site.clone(), "Password").await else { break 'attempt };
@@ -1119,7 +1119,7 @@ impl App {
         let trust_cert = |fp: String| self.backend.trust_certificate(site.host.clone(), site.port, fp);
         // A server whose key (certificate) is in a kept copy of a damaged known_hosts.json, and
         // not trusted again since, was trusted before: its prompt says so, with the pin it had,
-        // not only a notice the user may have dismissed (review FR-4, FR2-2), and asks for an
+        // not only a notice the user may have dismissed, and asks for an
         // explicit choice, none made at first. Other servers get the usual prompt.
         let before = |cert: bool| {
             let (host, port) = (site.host.clone(), site.port);
@@ -1175,7 +1175,7 @@ impl App {
                     }
                 }
             }
-            // A key of another type than the one trusted: as alarming as a changed key (X15CRY-1),
+            // A key of another type than the one trusted: as alarming as a changed key,
             // since an attacker in the middle picks the type they present.
             AppError::HostKeyTypeChanged { old, new_type, fingerprint, .. } => {
                 let ok = self
@@ -1196,7 +1196,7 @@ impl App {
             // FTPS: a certificate no public authority vouches for (self-signed, private CA, other name).
             AppError::CertUnknown { fingerprint, reason, .. } => {
                 let why = if reason.is_empty() { String::new() } else { format!(" ({reason})") };
-                // Shown as openssl and FileZilla print it, so it can be compared (X15CRY-2); the
+                // Shown as openssl and FileZilla print it, so it can be compared; the
                 // pin keeps its own form.
                 let shown = vibeftp_core::protocol::ftp::cert_fingerprint_hex(fingerprint);
                 let head = format!("No public authority vouches for this server's certificate{why}. Its SHA-256 fingerprint, as openssl x509 -fingerprint -sha256 shows it:\n{shown}");
@@ -1371,7 +1371,7 @@ impl App {
     }
 
     /// The window's close button: ask first when work would be cut short or edits the server
-    /// never got would be left behind (RVA6-1).
+    /// never got would be left behind.
     pub fn close_requested(self: &Rc<Self>) -> CloseRequestResponse {
         let busy = self.pending_count() > 0 || !self.st.borrow().editing.is_empty() || !self.backend.unsent_edits().is_empty();
         if self.st.borrow().leaving || !busy {
@@ -1596,7 +1596,7 @@ impl App {
             }
             (id, r, l)
         };
-        // Pending until the debounce runs out, or until a quick quit takes it (X15CON-16).
+        // Pending until the debounce runs out, or until a quick quit takes it.
         self.st.borrow_mut().touch_pending = Some((id, r, l));
         let me = Rc::downgrade(self);
         let timer = Timer::default();
@@ -1614,7 +1614,7 @@ impl App {
 
     /// The folders a debounced save has not written yet (site id, remote, local), taken so the
     /// timer writes nothing more: `main` writes them once the window is gone, so a quick quit
-    /// doesn't open the previous folder next time (X15CON-16).
+    /// doesn't open the previous folder next time.
     pub fn take_pending_touch(&self) -> Option<(String, String, String)> {
         let mut st = self.st.borrow_mut();
         st.touch_timer = None;
@@ -2109,7 +2109,7 @@ impl App {
         self.push_pane(Side::Remote);
         if let Some((_, folder)) = target {
             // A path that is not valid Unicode has no lossless String: a lossy one would upload
-            // another file (or none) under that name (VibeRename RR-7).
+            // another file (or none) under that name.
             let (good, bad): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.to_str().is_some());
             if !bad.is_empty() {
                 let names: Vec<String> = bad.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();

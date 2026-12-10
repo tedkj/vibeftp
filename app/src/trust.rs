@@ -4,12 +4,12 @@
 //! The signature is `WinVerifyTrust` with the generic Authenticode policy, no UI, no revocation
 //! check and URL retrieval from the cache only, so it fetches nothing itself (Windows' own
 //! automatic root-certificate update is not switched off and may contact Windows Update; the
-//! updater's own check, `update_signature`, may fetch the chain: X15RFTP-7); the signer's name is
+//! updater's own check, `update_signature`, may fetch the chain); the signer's name is
 //! read from the verified chain (VibeBoot's `autostart/signer.rs`, cut down: the app's own files
 //! carry their signature, so no catalog lookup). The hash is BCrypt's SHA-256, no crate.
 //! The flags are set in `verify_settings`, which a unit test reads; tests/pe.rs pins by this file's
 //! tokens that they are set there only and that `signature` hands its result straight to the
-//! call, and the state's close and the leaf (review RAB-1, RRAB-2): a test that dropped the cache-only
+//! call, and the state's close and the leaf: a test that dropped the cache-only
 //! flag could go online, so it is never run that way.
 
 use crate::check::{File, Hash, Local, Sig, Signer};
@@ -17,9 +17,9 @@ use std::path::Path;
 
 /// This copy's files: the exe at `exe` (`own_exe`) and, when installed, `uninstall.exe` and
 /// `VibeFTP-cli.exe` beside it (the command line counts only where the release list names it);
-/// and whether the exe there is still the one this process started from (FED3). `started` is
+/// and whether the exe there is still the one this process started from. `started` is
 /// that file's identity as the process started (`exe_identity`, taken in `controller::Check::system`
-/// and handed to every check), an input so a test can swap the file under it (review RVD7). The
+/// and handed to every check), an input so a test can swap the file under it. The
 /// identity is read again after the files are hashed: an install that lands while they are read
 /// is a replacement too, never damaged files.
 pub fn inspect_from(started: Option<(u32, u64)>, exe: &Path, installed: bool) -> Local {
@@ -62,7 +62,7 @@ pub fn exe_identity() -> Option<(u32, u64)> {
     steady_identity(identity(&exe), identity(&exe))
 }
 
-/// Two reads of one file's identity, kept only when they agree (review RVD2, "Not covered"): a
+/// Two reads of one file's identity, kept only when they agree: a
 /// file system that makes up a file index on every open (a network redirector, say) gives the
 /// running exe no identity to go by, so it is unknown, and an unknown start never says
 /// "replaced" (`replaced`), which such a file system would otherwise say on every check, after a
@@ -74,7 +74,7 @@ pub fn steady_identity(first: Option<(u32, u64)>, second: Option<(u32, u64)>) ->
 /// The exe at its path is another file than the one this process started from: it was updated
 /// or replaced while the app ran (the installer renames the running exe to `.exe.old` and puts
 /// the new one in its place). `before` and `after`: the identity read before and after the files
-/// are hashed, so an install that lands meanwhile counts too (RVD7). With the start identity known,
+/// are hashed, so an install that lands meanwhile counts too. With the start identity known,
 /// any two known identities that differ: replaced. Unknown: not replaced (the check then compares
 /// as before, and a missing exe is said by the Files row); an unknown start identity too, since
 /// the reads after it are only worth what that file system's identities are worth.
@@ -186,7 +186,7 @@ pub fn signature(path: &Path) -> Sig {
     verify(path, false)
 }
 
-/// The same for a downloaded update (X15RFTP-7): Windows may fetch what the certificate chain
+/// The same for a downloaded update: Windows may fetch what the certificate chain
 /// needs (a root this PC hasn't seen yet, from Windows Update), so a clean PC doesn't refuse a
 /// genuine update. The updater is online anyway; revocation is still not checked.
 pub fn update_signature(path: &Path) -> Sig {
@@ -217,9 +217,9 @@ fn verify(path: &Path, fetch_chain: bool) -> Sig {
     classify(code, signer)
 }
 
-/// The verify's settings for `info`'s file, all made before WinVerifyTrust sees them (review
-/// RRAB-2): no UI, no revocation check, and URLs from the cache only, so it fetches nothing itself
-/// (Windows' automatic root-certificate update aside), unless `fetch_chain` (the updater's, X15RFTP-7) lets Windows fetch what the chain needs. Pure,
+/// The verify's settings for `info`'s file, all made before WinVerifyTrust sees them:
+/// no UI, no revocation check, and URLs from the cache only, so it fetches nothing itself
+/// (Windows' automatic root-certificate update aside), unless `fetch_chain` (the updater's) lets Windows fetch what the chain needs. Pure,
 /// so a unit test reads them; tests/pe.rs pins that `verify` hands this straight to the call.
 fn verify_settings(info: &mut windows_sys::Win32::Security::WinTrust::WINTRUST_FILE_INFO, fetch_chain: bool) -> windows_sys::Win32::Security::WinTrust::WINTRUST_DATA {
     use windows_sys::Win32::Security::WinTrust::*;
@@ -234,7 +234,7 @@ fn verify_settings(info: &mut windows_sys::Win32::Security::WinTrust::WINTRUST_F
 }
 
 /// The signer from a verified trust state (the first signer's leaf certificate): its display name
-/// as given and cleaned for showing, and its issuer's display name as given (X15SIG-3: the
+/// as given and cleaned for showing, and its issuer's display name as given (the
 /// publisher rule, `check::by_publisher`, compares the raw ones).
 unsafe fn signer_name(state: windows_sys::Win32::Foundation::HANDLE) -> Option<Signer> {
     use windows_sys::Win32::Security::Cryptography::{CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};

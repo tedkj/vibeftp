@@ -174,7 +174,7 @@ impl App {
 
     /// What a quit would cut short, by identity: queued or running transfers (any session),
     /// files open for editing, and copies with edits the server never got (by name, the second
-    /// of a name counted apart: a save that fails meanwhile is new work, RVA6-4).
+    /// of a name counted apart: a save that fails meanwhile is new work).
     pub(crate) fn work(&self) -> std::collections::HashSet<String> {
         let mut w: std::collections::HashSet<String> = self
             .queue
@@ -695,14 +695,14 @@ impl App {
             return;
         };
         let download = c.direction == "download";
-        // An edit save asks only when the server's file changed since it was opened (FEA2).
+        // An edit save asks only when the server's file changed since it was opened.
         let edit = self.by_id.borrow().get(&c.transfer).is_some_and(|t| t.borrow().edit);
         let date = |ms: u64| {
             let w = crate::format::when(ms);
             if w.is_empty() { "unknown date".to_string() } else { w }
         };
-        // An edit save's card says what happened and names its buttons for that (RVA3); it is
-        // always answered on its own (RVA5).
+        // An edit save's card says what happened and names its buttons for that; it is
+        // always answered on its own.
         let (title, question, src_label, dst_label, skip_text, overwrite_text) = if edit {
             (
                 "Changed on the server".to_string(),
@@ -733,8 +733,8 @@ impl App {
             dst_size: bytes(c.dst_size).into(),
             dst_date: date(c.dst_modified).into(),
             // Nothing there to continue (an empty file, or a server that would not say what is
-            // there): no Resume (review R-SOL-6). Never for an edit save: my copy's tail behind
-            // their head would be neither version (RVA4).
+            // there): no Resume. Never for an edit save: my copy's tail behind
+            // their head would be neither version.
             can_resume: !edit && 0 < c.dst_size && c.dst_size < c.src_size,
             resume_hint: format!("Continue from {}", bytes(c.dst_size)).into(),
             waiting: if waiting > 1 { format!("{waiting} waiting").into() } else { Default::default() },
@@ -750,7 +750,7 @@ impl App {
     /// The prompt's answer. `all` makes it standing: Cancel stops the batches that asked (never
     /// edit saves or other actions' transfers); the others cover what is queued right now, still
     /// asks, and has no answer yet. An edit save's question is never answered by `all`, its own
-    /// or another's: it is always asked on its own (RVA5).
+    /// or another's: it is always asked on its own.
     pub fn answer_conflict(self: &Rc<Self>, action: Action, all: bool) {
         let Some(c) = self.st.borrow().conflicts.first().cloned() else { return };
         let is_edit = |x: &Conflict| self.by_id.borrow().get(&x.transfer).is_some_and(|t| t.borrow().edit);

@@ -1,6 +1,6 @@
 //! VibeFTP-cli.exe's `get`: files and folders from a site the person opened to agents, downloaded
 //! into a folder on this PC. The local side is a file writer and is held to the family's writer
-//! bar (contract 2, F12, F20, F23); the server side is the window's engine
+//! bar (contract 2); the server side is the window's engine
 //! (`vibeftp_core::ops::remote_stat`, `remote_list`, `download_into`).
 //!
 //! THE DESTINATION IS JUDGED, WALKED AND HELD. `--to` passes the path rule (no device form, no

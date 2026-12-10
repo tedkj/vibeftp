@@ -90,7 +90,7 @@ export component SiteManager {
     Rectangle {
         background: Theme.scrim;
         // A click here does nothing (the family's rule: only About closes on a scrim click), so a
-        // stray click beside the panel never drops a half-typed site (copy-ux M4).
+        // stray click beside the panel never drops a half-typed site.
         TouchArea {
             scroll-event(e) => { accept } // the wheel stops here too: the lists behind stay put
         }

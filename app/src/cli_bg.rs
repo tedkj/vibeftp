@@ -21,8 +21,8 @@
 //! of the run file (`RunDoc::from_value`): ids by their shape, words from fixed lists, numbers as
 //! numbers, the few paths and server paths as string values only, the summary made again from the
 //! numbers (it never names a site, a host or a path); an error keeps only its code and a state word
-//! VibeFTP declares, with our own sentence. A run whose copy died is settled as failed (F22,
-//! `cli_runs::settle`). Nothing here starts a program: only `cli_runs` does (the detached copy of
+//! VibeFTP declares, with our own sentence. A run whose copy died is settled as failed
+//! (`cli_runs::settle`). Nothing here starts a program: only `cli_runs` does (the detached copy of
 //! this exe); nothing here holds a secret (the copy connects through the engine as any command
 //! does).
 
@@ -654,7 +654,7 @@ fn own_pid() -> u32 {
 
 // ---------- status, stop, runs ----------
 
-/// A run whose copy is gone, settled (F22): its file rewritten from its own typed fields with state
+/// A run whose copy is gone, settled: its file rewritten from its own typed fields with state
 /// failed and error io `ended_unfinished`.
 fn settle_dead(cfg: &cli_runs::Config, host: &RunHost, id: &str) -> Option<cli_runs::Settle> {
     let rewrite = |rf: &cli_runs::RunFile| -> cli_runs::Settled {

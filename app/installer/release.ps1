@@ -4,7 +4,7 @@
 # 0.3.0, v0.3.1 for 0.3.1); the manifest URL the app checks is .../releases/latest/download/latest.json.
 # The key: %USERPROFILE%\.vibeware\release.key (made once with `vibeftp-release keygen`). Its
 # password: $env:VIBEWARE_SIGN_PASSWORD, or asked on the console when that is unset.
-# Code signing is on by default (X15SIG-2): build.ps1 -Sign (Authenticode on the exe, the command
+# Code signing is on by default: build.ps1 -Sign (Authenticode on the exe, the command
 # line, the uninstaller and the installer, sign.ps1 with the Certum certificate), so the update signature
 # below covers the signed installer. The updater starts no installer Windows doesn't say is signed
 # by PUBLISHER, so an unsigned release could never install itself.
@@ -24,7 +24,7 @@ if ($LASTEXITCODE -ne 0) { throw "build failed" }
 $version = (Select-String -Path "$root\app\Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $file = "VibeFTP_${version}_x64-setup.exe"
 
-# --locked: the signing tool is built from Cargo.lock as committed, like the exe (IA2).
+# --locked: the signing tool is built from Cargo.lock as committed, like the exe.
 Push-Location $root
 try {
     # The release tag by the tool's one rule (release_tag), which `sign` checks the URL against.

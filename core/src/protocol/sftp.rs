@@ -109,7 +109,7 @@ fn preferred_for(algo: Option<&str>) -> russh::Preferred {
 
 /// Why a handshake that saw a host key (`seen`: its algorithm and fingerprint) was refused, given
 /// the pin (`pinned_algo`, `expected`); None when the key is not why. A key of another type than
-/// the pinned one is a changed key (X15CRY-1): `preferred_for` asked for the pinned type first, so
+/// the pinned one is a changed key: `preferred_for` asked for the pinned type first, so
 /// a server that still has that key presents it, and only a server without it (an upgrade that
 /// dropped the type, or an attacker in the middle, who picks the type) presents another.
 fn key_refusal(host: &str, pinned_algo: Option<String>, expected: Option<String>, seen: Option<(String, String)>) -> Option<AppError> {
@@ -239,7 +239,7 @@ pub struct SftpConn {
     handle: Handle<Handler>,
     sftp: SftpSession,
     /// The server refused an exclusive create for a name that was not there: new names are
-    /// looked at, then created, for the rest of the session (review R-SOL-5).
+    /// looked at, then created, for the rest of the session.
     no_excl: Arc<AtomicBool>,
 }
 
@@ -261,7 +261,7 @@ async fn stat_on(sftp: &SftpSession, path: &str) -> Result<Option<Entry>> {
 }
 
 /// A folder's entries (see `SftpConn::list`), read within `bounds`. The deadline covers all of
-/// it: the folder's name, the READDIR loop and the look behind every link (RINF-2).
+/// it: the folder's name, the READDIR loop and the look behind every link.
 async fn list_on(sftp: &SftpSession, path: &str, bounds: &ListBounds) -> Result<Vec<Entry>> {
     list_on_bounded(sftp, path, bounds, None).await
 }
@@ -318,7 +318,7 @@ async fn list_on_bounded(sftp: &SftpSession, path: &str, bounds: &ListBounds, bu
     Ok(out)
 }
 
-/// OPENDIR, then READDIR until EOF, held to `bounds` (IN-VibeFTP-2): entries kept, bytes of
+/// OPENDIR, then READDIR until EOF, held to `bounds`: entries kept, bytes of
 /// names and long names, the length of each, and an overall deadline. `.` and `..` are dropped
 /// as they come (russh-sftp's `read_dir` reads until EOF without a limit, re-collects every batch
 /// and recurses once per dot it skips). Past a bound the listing fails; the handle is closed
@@ -359,8 +359,8 @@ async fn read_folder(raw: &RawSftpSession, dir: &str, bounds: &ListBounds, deadl
     read.map(|()| out)
 }
 
-/// The entry at `path` as `list` shows it: the item itself first (lstat), so a link is a link
-/// (review R2-4), with what it points at as its kind, size and date, or its own attributes when
+/// The entry at `path` as `list` shows it: the item itself first (lstat), so a link is a link,
+/// with what it points at as its kind, size and date, or its own attributes when
 /// the target cannot be read (a dangling link).
 async fn listed_on(sftp: &SftpSession, path: &str) -> Result<Option<Entry>> {
     let own = match sftp.symlink_metadata(path).await {
@@ -387,10 +387,10 @@ async fn listed_on(sftp: &SftpSession, path: &str) -> Result<Option<Entry>> {
 /// Open `remote` for an upload's first write. A resume continues a file that is there: if it
 /// went away meanwhile, fail rather than create one holding only our tail. A name only a
 /// listing showed free (`fresh`) is created exclusively, so a file that took it since is never
-/// truncated (review SOL-FTP-1). A server that refuses the exclusive create for a name that is
+/// truncated. A server that refuses the exclusive create for a name that is
 /// not there (`OpUnsupported`, or a bare `Failure`) gets the FTP way: a look, then a plain create;
 /// only when that plain create works was it the exclusive create that was refused, and the rest
-/// of the session (until a reconnect) goes that way (`no_excl`, review R-SOL-5, R2-7). A plain
+/// of the session (until a reconnect) goes that way (`no_excl`). A plain
 /// create that fails too (a full disk, a quota) is that error, and nothing is remembered.
 async fn open_upload(sftp: &SftpSession, remote: &str, offset: u64, fresh: bool, no_excl: &AtomicBool) -> Result<russh_sftp::client::fs::File> {
     let name = || split_remote(remote).1;
@@ -864,8 +864,8 @@ impl SftpConn {
         let reported = meta.as_ref().and_then(|m| m.size);
         let modified = meta.as_ref().and_then(|m| m.modified().ok()).map(millis).unwrap_or(0);
         // The offset was chosen for the file the decision saw; the handle's own attributes say
-        // which file this read gets. Another one's tail behind its head would be a splice
-        // (review SOL-FTP-3).
+        // which file this read gets. Another one's tail behind its head would be a
+        // splice.
         if let Some(was) = seen.source.filter(|_| offset > 0)
             && !super::same_source(was, reported, modified)
         {
@@ -926,7 +926,7 @@ impl SftpConn {
                     return Err(AppError::Cancelled);
                 }
                 // A server that announced the size stops there: more would fill the disk with
-                // what was never asked for (IN-VibeFTP-3). A declared 0 is no length (below).
+                // what was never asked for. A declared 0 is no length (below).
                 if let Some(t) = total.filter(|&t| t > 0 && done + n as u64 > t) {
                     return Err(super::ftp::oversized(&split_remote(remote).1, t));
                 }

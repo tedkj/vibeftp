@@ -43,8 +43,8 @@ pub struct Site {
     pub has_password: bool,
     /// What the keychain secret was saved as: `"passphrase"` (an SFTP key's, a local secret) or
     /// `"password"` (the server's login). Empty for a site saved before this field: read as what
-    /// the site needs now (`stored_secret`). A secret is only ever used as what it was saved as
-    /// (review SNA5).
+    /// the site needs now (`stored_secret`). A secret is only ever used as what it
+    /// was saved as.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub secret_for: String,
     /// Max simultaneous connections for transfers. 0 = protocol default.
@@ -60,8 +60,8 @@ pub struct Site {
     /// FTP data connection mode: "passive" (default) or "active".
     #[serde(default)]
     pub ftp_mode: String,
-    /// Fields this build does not know (a newer VibeFTP's): kept as they are through every save
-    /// (review FR2-1).
+    /// Fields this build does not know (a newer VibeFTP's): kept as they are through every
+    /// save.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -86,8 +86,8 @@ impl Site {
     }
 
     /// Whether the secret saved for `before` (this site as it was saved) still means what it
-    /// was saved as now that the site is this: the same kind of secret (SNA5), and never a
-    /// password that only went inside SFTP or FTPS now going out over plain FTP (X15CRY-4).
+    /// was saved as now that the site is this: the same kind of secret, and never a
+    /// password that only went inside SFTP or FTPS now going out over plain FTP.
     /// Not kept: a save forgets it unless a new one is typed.
     pub fn keeps_secret_of(&self, before: &Site) -> bool {
         let unencrypted = self.protocol == Protocol::Ftp && before.protocol != Protocol::Ftp;
@@ -141,7 +141,7 @@ pub struct Bookmark {
     pub name: String,
     pub remote: String,
     pub local: String,
-    /// Fields this build does not know, kept as they are (review FR2-1).
+    /// Fields this build does not know, kept as they are.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -151,12 +151,12 @@ pub struct Bookmark {
 pub struct SiteList {
     pub sites: Vec<Site>,
     /// Entries of sites.json this build cannot read (a newer VibeFTP's, a hand edit gone
-    /// wrong): not shown, never dropped, carried through every save unchanged (review FR2-1).
+    /// wrong): not shown, never dropped, carried through every save unchanged.
     pub unreadable: usize,
 }
 
 /// A damaged file VibeFTP kept aside (`sites.json.broken`, `known_hosts.json.broken-2`, ...)
-/// and what the notice about it says (review FR2-6).
+/// and what the notice about it says.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Kept {
     /// The kept copy's file name.
@@ -165,7 +165,7 @@ pub struct Kept {
     pub text: String,
 }
 
-/// A host whose pin is in a kept copy of a damaged known_hosts.json (review FR2-2).
+/// A host whose pin is in a kept copy of a damaged known_hosts.json.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PinnedBefore {
     /// The kept copy's file name.
@@ -175,7 +175,7 @@ pub struct PinnedBefore {
     /// The pin it held, when it can be read out of it.
     pub pin: Option<String>,
     /// The kept copy names this server. `false`: no key at all can be read out of it (a
-    /// zero-filled file, say), so this server may have been in it (review FR3-1).
+    /// zero-filled file, say), so this server may have been in it.
     pub named: bool,
 }
 

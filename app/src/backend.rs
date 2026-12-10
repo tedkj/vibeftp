@@ -23,7 +23,7 @@ pub trait Backend {
     /// The entries, and how many items are hidden because their names are not valid Unicode.
     fn local_list(&self, path: String) -> Fut<(Vec<Entry>, usize)>;
     fn local_open(&self, path: String) -> Fut<bool>;
-    /// The sites, and how many entries of sites.json this build cannot read (review FR2-1).
+    /// The sites, and how many entries of sites.json this build cannot read.
     fn sites_list(&self) -> Fut<SiteList>;
     fn site_touch(&self, id: String, last_remote: String, last_local: String) -> Fut<()>;
     fn connect(&self, site: Site, password: Option<String>) -> Fut<ConnectResult>;
@@ -32,9 +32,9 @@ pub trait Backend {
     fn trust_host_key(&self, host: String, port: u16, fingerprint: String) -> Fut<()>;
     fn trust_certificate(&self, host: String, port: u16, fingerprint: String) -> Fut<()>;
     /// This server's pin (`cert`: its certificate's) in a kept copy of a damaged known_hosts.json,
-    /// when it is not pinned now (review FR2-2).
+    /// when it is not pinned now.
     fn pinned_before(&self, host: String, port: u16, cert: bool) -> Fut<Option<PinnedBefore>>;
-    /// Every kept copy of a damaged sites.json or known_hosts.json, with its notice (FR2-6).
+    /// Every kept copy of a damaged sites.json or known_hosts.json, with its notice.
     fn set_aside_copies(&self) -> Fut<Vec<Kept>>;
 
     // ---- sites ----
@@ -43,8 +43,8 @@ pub trait Backend {
 
     // ---- file operations ----
     fn remote_mkdir(&self, session: String, path: String) -> Fut<()>;
-    /// `seen`: the row the user confirmed; another object at the path now is left alone (SOL-FTP-2).
-    /// `looks`: one per action, shared by its rows (each folder is read once for all, R-SOL-2).
+    /// `seen`: the row the user confirmed; another object at the path now is left alone.
+    /// `looks`: one per action, shared by its rows (each folder is read once for all).
     fn remote_delete(&self, session: String, path: String, is_dir: bool, seen: Entry, looks: Looks) -> Fut<()>;
     /// `replace`: the row of the target the user agreed to replace (`None`: replace nothing).
     /// `looks` as for `remote_delete`.
@@ -52,7 +52,7 @@ pub trait Backend {
     fn remote_chmod(&self, session: String, paths: Vec<String>, mode: u32) -> Fut<()>;
     fn local_mkdir(&self, path: String) -> Fut<()>;
     /// What a local path is now: taken when a delete or replace question is shown, checked
-    /// again by the delete or rename (review SOL-FTP-2).
+    /// again by the delete or rename.
     fn local_identity(&self, path: String) -> Fut<LocalId>;
     fn local_delete(&self, path: String, is_dir: bool, seen: LocalId) -> Fut<()>;
     /// `replace`: the identity of the target the user agreed to replace (`None`: replace nothing).

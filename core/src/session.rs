@@ -309,7 +309,7 @@ impl Session {
             }
         }
         // A reconnect may be to another server behind the same name (a failover): what the
-        // links learnt about refused exclusive creates is learnt again (review R2-7).
+        // links learnt about refused exclusive creates is learnt again.
         self.shared.reconnected();
         self.emit_state("Reconnected");
         Ok(fresh)

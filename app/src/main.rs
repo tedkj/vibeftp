@@ -16,7 +16,7 @@ use vibeftp_core::{Core, Host};
 
 /// The real release-list fetcher (WinHTTP), the exe's alone: it is in no test build, not the
 /// lib's, not the integration tests', not this exe's own unit tests', so no test can go online
-/// (review RAB-2; tests/pe.rs checks this line).
+/// (tests/pe.rs checks this line).
 #[cfg(not(test))]
 mod net;
 
@@ -73,7 +73,7 @@ fn dev_home() -> Option<vibeftp_core::Paths> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    // DLL hardening, first of all (VibeLink LINK-1): every DLL loaded from here on comes from
+    // DLL hardening, first of all: every DLL loaded from here on comes from
     // System32, never from the exe's own folder (the per-user install folder, which the user's
     // own programs can write). The static imports are covered by the link flag
     // /DEPENDENTLOADFLAG:0x800 (build.rs).
@@ -83,7 +83,7 @@ fn main() -> Result<(), slint::PlatformError> {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     // No Windows "No Disk" box: a file call on an empty card reader or drive gets its error back
-    // instead of a modal box (review fix-popup, RX1). tests/pe.rs checks this block comes next.
+    // instead of a modal box. tests/pe.rs checks this block comes next.
     // SAFETY: a process-wide setting with a valid flag, the bits already set kept.
     unsafe {
         use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode};
@@ -117,7 +117,7 @@ fn main() -> Result<(), slint::PlatformError> {
     vibeftp_core::logger::install(host.clone());
     let paths = dev_home().unwrap_or_else(host::paths);
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
-    // old binding is gone (`dev_probe`, review RRF-2).
+    // old binding is gone (`dev_probe`).
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
     let prefs = vibeftp_app::prefs::Store::new(paths.config.join("prefs.json"));
@@ -154,7 +154,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let hover = Rc::new(Timer::default());
     // The window opens at its preferred size; on a small or highly scaled screen that runs past
     // the taskbar, so the first window event once it is on screen fits it into the monitor's work
-    // area (X15A11Y-3), once.
+    // area, once.
     let fitted = std::cell::Cell::new(false);
     {
         let (app, weak, dropped, hover) = (app.clone(), ui.as_weak(), dropped.clone(), hover.clone());
@@ -217,15 +217,15 @@ fn main() -> Result<(), slint::PlatformError> {
     // A change from the last moments, still on its way to disk: waited for at most two seconds,
     // then given up with nothing written after (a prefs file on a dead share).
     prefs.finish(vibeftp_app::prefs::EXIT_WAIT);
-    // So are the folders of the last moments (the 600 ms debounce dies with the event loop,
-    // X15CON-16): written now, bounded, on the engine's runtime.
+    // So are the folders of the last moments (the 600 ms debounce dies with the event loop):
+    // written now, bounded, on the engine's runtime.
     if let Some((id, remote, local)) = app.take_pending_touch() {
         let core = core.clone();
         let _ = rt.block_on(async move { tokio::time::timeout(Duration::from_secs(2), vibeftp_core::ops::site_touch(&core, id, remote, local)).await });
     }
     // Transfers are cut short; edit copies whose bytes are on the server go, unsent ones stay.
-    // Nothing is told here, the window is gone (a known limit, HARDENING RVA4-1); unsent edits
-    // were named by the quit question (RVA5-2, RVA6-1).
+    // Nothing is told here, the window is gone (a known limit); unsent edits
+    // were named by the quit question.
     vibeftp_core::ops::on_exit(&core);
     // Dropping the runtime would wait for every blocking task: a read stalled on a dead server
     // runs into its 60 s timeout in a process with no window. The cancelled ones end at once.
@@ -233,7 +233,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ran
 }
 
-/// Live checks only (review RRE-5, RRF-2): with VIBEFTP_DEV_PROBE set, `main` writes the
+/// Live checks only: with VIBEFTP_DEV_PROBE set, `main` writes the
 /// app's data folders, one a line on stdout, and ends (exit 0) right after the dev home, before
 /// any of them is used and before any window. Else it hands back the value it was given,
 /// unchanged, and `main` goes on with it (`let paths = dev_probe(paths);`), so the folders the

@@ -90,7 +90,7 @@ impl App {
                     st.site = Some(c);
                 }
             }
-            // A file VibeFTP cannot read at all: a notice that stays, with the file to show (FR2-1).
+            // A file VibeFTP cannot read at all: a notice that stays, with the file to show.
             Err(AppError::Unreadable { text, path }) => {
                 self.notice(text, Some(path));
             }
@@ -109,7 +109,7 @@ impl App {
 
     /// Tell about the kept copies of damaged files this profile has not been told about yet
     /// (another window set them aside, or this one before a restart): the same notice, once
-    /// per copy per profile, not once per window, nor never (review FR2-6).
+    /// per copy per profile, not once per window, nor never.
     pub(crate) async fn tell_kept(self: &Rc<Self>) {
         let Ok(copies) = self.backend.set_aside_copies().await else { return };
         let mut told: Vec<String> = {
@@ -375,7 +375,7 @@ impl App {
     /// The form now needs another kind of secret than the one saved (an SFTP key's passphrase
     /// on a site switched to FTP or to a password login, or the reverse), or a password saved for
     /// SFTP or FTPS would now go out over plain FTP: the save forgets the saved one unless a new
-    /// one is typed, and the form already shows it as not saved (SNA5, X15CRY-4).
+    /// one is typed, and the form already shows it as not saved.
     fn sm_secret_switched(&self) -> bool {
         let saved = {
             let st = self.st.borrow();
@@ -440,7 +440,7 @@ impl App {
 
     /// Whether the form may be left (Close, Escape, another site, New site): at once when it
     /// holds nothing unsaved, otherwise only when the user says to discard it. A half-typed site,
-    /// its password included, is never dropped without asking (copy-ux M4). A save still out
+    /// its password included, is never dropped without asking. A save still out
     /// counts as saved: its edits land whatever the form shows next.
     async fn sm_may_leave(self: &Rc<Self>) -> bool {
         let dirty = self.ui.upgrade().is_some_and(|u| u.get_sm_open() && u.get_sm_dirty()) && !self.st.borrow().form.busy;
@@ -580,7 +580,7 @@ impl App {
     }
 
     /// A picked path as text, or a toast: a path that is not valid Unicode has no lossless
-    /// String, and a lossy one would name another file or folder (VibeRename RR-7).
+    /// String, and a lossy one would name another file or folder.
     fn unicode_path(self: &Rc<Self>, p: std::path::PathBuf) -> Option<String> {
         let s = p.to_str().map(str::to_string);
         if s.is_none() {
