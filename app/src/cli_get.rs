@@ -390,6 +390,13 @@ impl DirErr {
             DirErr::Io(_) => "local_error",
         }
     }
+
+    /// The row's state for an item this kept from being downloaded. A link, a file in the way or
+    /// a short name is a skip by design (the folder is left as the person has it); a folder that
+    /// could not be made or opened is a failure, so the get does not end ok without it.
+    fn state(&self) -> &'static str {
+        if matches!(self, DirErr::Io(_)) { "failed" } else { "skipped" }
+    }
 }
 
 /// The folder `name` inside `parent`, opened as itself (made new when missing and `make`): a link
@@ -1335,7 +1342,7 @@ fn run_get(a: GetArgs, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Resul
         }
         if it.dir {
             if let Err(e) = chain.at(&it.rel, true) {
-                rows.push(Row::new(&it.remote, Some(local(&it.rel)), None, "skipped", Some(e.reason())));
+                rows.push(Row::new(&it.remote, Some(local(&it.rel)), None, e.state(), Some(e.reason())));
             }
             continue;
         }
@@ -1487,7 +1494,7 @@ fn fetch(it: &Item, chain: &mut Chain, f: Fetch, shown: &str) -> (Row, Option<(&
     let name = &name[0];
     let folder = match chain.at(dirs, true) {
         Ok(f) => f,
-        Err(e) => return (row("skipped", Some(e.reason())), None),
+        Err(e) => return (row(e.state(), Some(e.reason())), None),
     };
     if swept.insert(dirs.to_vec()) {
         sweep_parts(folder, dirs, record, left_alone);
