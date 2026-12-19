@@ -196,7 +196,7 @@ const TREE: Cmd = Cmd {
         PASSIVE,
     ],
     examples: &["tree \"My site\" /public_html --since 24h", "tree \"My site\" /var/log/app --depth 2"],
-    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total, items_too_long (items whose server path is over 16384 characters: counted, never listed). Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got.",
+    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total (those, and after a dropped connection the folders the walk never reached), items_too_long (items whose server path is over 16384 characters: counted, never listed). Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got. A connection that drops on the way: error partial (detail the kind), the result as far as it got. The folder itself not listed: error io, as ls answers.",
     values: &[("type", &["file", "folder", "link"])],
     startable: true,
     ends: true,
@@ -2126,6 +2126,8 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
     let mut halted: Option<&'static str> = None;
     let mut last_check = Instant::now();
     let mut too_long = 0u64;
+    // The kind of the error a dead link ended the walk with.
+    let mut dropped: Option<String> = None;
     while let Some((dir, level)) = queue.pop_front() {
         run_note("walking", folders, 0, bytes, 0);
         if Instant::now() >= deadline {
@@ -2153,13 +2155,22 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
                 too_big = true;
                 break;
             }
+            // The folder asked for itself could not be listed (a mistyped path, a dead link):
+            // nothing was walked, so the answer is `ls`'s error, never "0 files".
+            Err(Fail::App(e)) if level == 0 => {
+                open.engine.disconnect();
+                return Outcome::fail(read_failure(Fail::App(e), "listing").with_items(vec![J::from(dir.as_str())]));
+            }
             Err(Fail::App(e)) => {
                 if unread.len() < UNREAD_LISTED {
                     unread.push(obj! { "path" => dir.as_str(), "detail" => e.kind() });
                 }
                 unread_total += 1;
-                // A dead link ends the walk: every further listing would fail the same way.
+                // A dead link ends the walk: every further listing would fail the same way. The
+                // folders still waiting were not read either, and are counted as such.
                 if e.is_connection_error() {
+                    unread_total += queue.len();
+                    dropped = Some(e.kind());
                     break;
                 }
                 continue;
@@ -2219,9 +2230,15 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
         (true, _) => "The walk stopped at --max: ",
         (_, Some("stopped")) => "The walk was stopped: ",
         (_, Some(_)) => "The walk stopped, the site was closed to agents: ",
+        _ if dropped.is_some() => "The connection dropped, so the walk stopped: ",
         _ => "",
     };
-    let summary = format!("{head}{files} files in {folders} folders ({}) below the folder on {}; {what}.", size_words(bytes), label(&open.site));
+    let not_read = match unread_total {
+        0 => String::new(),
+        1 => "; 1 folder could not be read".to_string(),
+        n => format!("; {n} folders could not be read"),
+    };
+    let summary = format!("{head}{files} files in {folders} folders ({}) below the folder on {}; {what}{not_read}.", size_words(bytes), label(&open.site));
     let mut r = J::result(summary, vec![("root", J::from(root.as_str()))]);
     // Kept only up to --limit as the walk went (all counted): the put_list shape.
     r.set("items", J::Arr(items));
@@ -2239,6 +2256,9 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
     }
     if stopped {
         return Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk did not finish within --max; the result is as far as it got.").with_state("deadline")) };
+    }
+    if let Some(kind) = dropped {
+        return Outcome { result: Some(r), error: Some(Failure::new("partial", "The connection dropped, so the walk stopped; the result is as far as it got.").with_detail(kind)) };
     }
     match halted {
         Some("stopped") => Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk was asked to stop (stop); the result is as far as it got.").with_state("stopped")) },
