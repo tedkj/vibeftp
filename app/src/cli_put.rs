@@ -1150,10 +1150,11 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
         let path = row_path(&plan, row);
         let not = |state: &str, reason: &str| obj! { "remote" => path.as_str(), "state" => state, "reason" => reason };
         if !is_change(&row.action) {
-            // Nothing to do, as the plan said (a folder or file already there): not a row that
-            // failed, so it is told apart and never makes the answer partial. Only while the
-            // second look still says so: a folder or file gone since the plan is not done.
-            let there = matches!((plan.kind.as_str(), row.action.as_str()), ("put", "dir" | "skip" | "not_newer") | ("mkdir", "exists"));
+            // Nothing to do, as the plan said (a folder or file already there, a path to delete
+            // already gone): not a row that failed, so it is told apart and never makes the
+            // answer partial. Only while the second look still says so: a folder or file gone
+            // since the plan is not done. A rename's or chmod's gone is a missing source, not done.
+            let there = matches!((plan.kind.as_str(), row.action.as_str()), ("put", "dir" | "skip" | "not_newer") | ("mkdir", "exists") | ("delete", "gone"));
             if !there {
                 rows_out.push(not("not_done", &row.action));
             } else if by_key.get(&(row.folder.clone(), row.name.clone())).is_some_and(|(now, _)| now == row) {
@@ -1266,7 +1267,7 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     }
     let done = batch.items.iter().filter(|i| i.state == "done").count();
     let not = rows_out.len() - done - left;
-    let summary = format!("{}Did {done} change{} on {}; {not} not done{}.", if stop.is_some() { "apply stopped: " } else { "" }, if done == 1 { "" } else { "s" }, cli::label(&site), if left > 0 { format!("; {left} already there and left as planned") } else { String::new() });
+    let summary = format!("{}Did {done} change{} on {}; {not} not done{}.", if stop.is_some() { "apply stopped: " } else { "" }, if done == 1 { "" } else { "s" }, cli::label(&site), if left > 0 { format!("; {left} needed nothing, as planned") } else { String::new() });
     let mut r = J::result(summary, vec![("batch", J::from(batch.id.as_str())), ("plan", J::from(plan.id.as_str())), ("kind", J::from(plan.kind.as_str()))]);
     core::put_list(&mut r, call.parsed(), "rows", rows_out);
     r.set("counts", obj! { "done" => done, "not_done" => not, "exists" => left });
