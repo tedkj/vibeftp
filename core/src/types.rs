@@ -124,6 +124,10 @@ impl Site {
     }
 }
 
+/// The connection counts a site can be saved with (`Site::parallel`; 0: the protocol's default):
+/// what the site manager offers, and so what the command line's `site edit --connections` takes.
+pub const CONNECTION_CHOICES: [u8; 7] = [0, 1, 2, 3, 4, 6, 8];
+
 impl Site {
     /// `SECRET_SAVES_FIELD` as stored (absent or not a number: 0).
     pub fn secret_saves(&self) -> u64 {

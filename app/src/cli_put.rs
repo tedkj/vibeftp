@@ -2384,7 +2384,9 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
         s.local_path = v;
     }
     if let Some(v) = field("--connections") {
-        s.parallel = v.parse().map_err(|_| Failure::new("usage", "--connections takes a number from 0 to 255."))?;
+        // Only what the site manager offers: any other number the engine would cap (8 at most)
+        // and the window would show as the default and write back as 0 at its next save.
+        s.parallel = v.parse().ok().filter(|n| vibeftp_core::types::CONNECTION_CHOICES.contains(n)).ok_or_else(|| Failure::new("usage", "--connections takes 0, 1, 2, 3, 4, 6 or 8 (0: the protocol's default), as VibeFTP's site manager offers."))?;
     }
     if let Some(v) = field("--ftp-mode") {
         s.ftp_mode = v;

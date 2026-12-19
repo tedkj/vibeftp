@@ -286,7 +286,7 @@ const SITE_CMD: Cmd = Cmd {
         Opt::value("--key-file", Type::Text("path"), Def::None, "SFTP: a private key file on this PC (empty: none)."),
         Opt::value("--remote-folder", Type::Text("folder"), Def::None, "The folder the site opens in (empty: the last one)."),
         Opt::value("--local-folder", Type::Text("folder"), Def::None, "The folder on this PC the site opens in."),
-        Opt::value("--connections", Type::Text("number"), Def::None, "The most links the site may open at once (0: the protocol's default)."),
+        Opt::value("--connections", Type::Text("number"), Def::None, "The most links the site may open at once: 0 (the protocol's default), 1, 2, 3, 4, 6 or 8, as the site manager offers; any other number is refused."),
         Opt::value("--ftp-mode", Type::Words(&["passive", "active"]), Def::None, "FTP and FTPS: the data connection mode."),
         Opt::flag("--password-stdin", "Read the password (or an SFTP key's passphrase) from standard input, one line, and save it in Windows' Credential Manager as the window does."),
         Opt::flag("--forget-password", "edit: forget the saved password."),

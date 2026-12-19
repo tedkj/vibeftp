@@ -11,7 +11,7 @@ use std::rc::Rc;
 use vibeftp_core::error::AppError;
 use vibeftp_core::types::{AGENTS_FIELD, AGENTS_LEVELS, Bookmark, Kept, Protocol, Site};
 
-const PARALLEL: [u8; 7] = [0, 1, 2, 3, 4, 6, 8];
+const PARALLEL: [u8; 7] = vibeftp_core::types::CONNECTION_CHOICES;
 
 pub fn blank_site() -> Site {
     Site {
