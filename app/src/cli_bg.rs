@@ -1,4 +1,4 @@
-//! VibeFTP-cli.exe's background runs: `start get|apply|plan|tree ...`, `status`, `stop`, `runs`,
+//! VibeFTP-cli.exe's background runs: `start get|apply|plan|tree|undo|recover ...`, `status`, `stop`, `runs`,
 //! and the hidden `_detached` copy, on the family's run module (`cli_runs`, shared, never edited
 //! here). The owner's direction of 2026-11-25: a transfer may take as long as the window lets it,
 //! and a caller with a short timeout must still be able to ask for it.
