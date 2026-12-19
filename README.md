@@ -79,7 +79,7 @@ USB stick formatted FAT or exFAT (no file identities) `get` works without it. A 
 turns down (a wrong password, FTP's 530) rests that site for 30 minutes (or until the site is
 saved with changed login details: its host, port, user, protocol or key file, or its password saved or
 forgotten, in the window or with `site edit`; any other save does not end the rest), so a script in a loop cannot lock your address out; a busy server that only hangs up is
-tried again at once, until that has happened 5 times in 10 minutes: then the site rests too. An FTP site in active mode is refused unless `--passive` or `--active`.
+tried again at once, until that has happened 5 times in 10 minutes: then the site rests too. An FTP site in active mode is refused unless `--passive` (`plan`, `apply`, `undo` and `recover` also take `--active`, which connects in active mode as the window does).
 
 `start <command> ...` runs `get`, `apply`, `plan`, `tree`, `undo` or `recover` in a background copy of
 `VibeFTP-cli.exe` and answers at once with a run id: `status <id>` says how far it is (files,

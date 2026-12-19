@@ -130,7 +130,14 @@ const ACTIVE_OPT: Opt = Opt::flag(
     "For an FTP or FTPS site saved in active mode: connect in active mode, as the window does. The server then connects back to this PC, so the command line listens for that connection, and Windows Firewall may ask once whether VibeFTP-cli.exe may take connections.",
 );
 
+/// `--passive` on the commands that only read (test, ls, tree, get): they take no `--active`.
 const PASSIVE: Opt = Opt::flag(
+    "--passive",
+    "For an FTP or FTPS site saved in active mode: connect passively, for this command only. Active mode makes the server connect back to this PC, which would have Windows ask whether to let this program take connections; without --passive such a site is refused (active_mode).",
+);
+
+/// `--passive` on the commands that also take `--active` (plan, apply, undo, recover).
+const PASSIVE_OR_ACTIVE: Opt = Opt::flag(
     "--passive",
     "For an FTP or FTPS site saved in active mode: connect passively, for this command only. Active mode makes the server connect back to this PC, which would have Windows ask whether to let this program take connections; without --passive or --active such a site is refused (active_mode).",
 );
@@ -251,7 +258,7 @@ const PLAN: Cmd = Cmd {
         Opt::flag("--no-keep", "rename --replace: replace without keeping a copy; the replaced file is then gone, and undo says so (replaced_gone)."),
         Opt::value("--max-bytes", Type::Text("size"), Def::Text(crate::cli_put::PUT_MAX_BYTES), "put: the most bytes one plan uploads (K, M, G or T, 1024-based); held again on the bytes really sent."),
         MAX,
-        PASSIVE,
+        PASSIVE_OR_ACTIVE,
         ACTIVE_OPT,
         core::limit(1, 100_000, 200, "How many rows are listed."),
     ],
@@ -296,7 +303,7 @@ const APPLY: Cmd = Cmd {
     name: "apply",
     purpose: "Carry out a plan once, each row the way the window does it (the note on changing a server says how; on an SFTP server that offers hardlink@openssh.com a new file goes to a random temporary name first and gets its own name by a link that never replaces a file). Every row is first derived again from the plan's own inputs by the same rules plan used; a row that differs from the plan file is not done (changed), and an edited plan is refused (plan_bad, damaged).",
     args: &[PLAN_ID],
-    options: &[MAX, PASSIVE, ACTIVE_OPT, core::limit(1, 100_000, 200, "How many rows are listed.")],
+    options: &[MAX, PASSIVE_OR_ACTIVE, ACTIVE_OPT, core::limit(1, 100_000, 200, "How many rows are listed.")],
     examples: &["apply p0193b2c4d5e6f708192a"],
     result: "summary, batch (its id: undo and recover take it), plan, folder, rows [ { remote, state, reason, size, temp } ] (state done, exists (the plan said there was nothing to do and nothing was done: a folder or file already there; reason is the plan's action: dir, skip, not_newer, exists), not_done (reason says why; a row the plan itself left out, such as odd_name or link, has the plan's action as reason), needs_window (config_name), unknown (the outcome could not be proved, for instance a link whose reply was lost and whose name could not be re-downloaded to compare: the temporary file is kept and named in temp, and recover settles it) or left_alone (a temporary file the server reports in another shape, named in temp); reason exists, changed, odd_name, disk_space, not_prefix, kept_copy, stopped, too_long, deadline, site_closed, max_bytes, connection, server_error, no_safe_write, no_safe_rename, record, local_error, stopped, temp_left, temp_changed, unproved), rows_total, more, counts { done, not_done, exists }, sent (bytes). Error partial when a row was not done (state batch_open when a row is unknown); rows that are exists never make it partial.",
     values: &[("state", &["done", "exists", "not_done", "needs_window", "unknown", "left_alone"])],
@@ -311,7 +318,7 @@ const UNDO: Cmd = Cmd {
     args: &[BATCH_ID],
     options: &[
         MAX,
-        PASSIVE,
+        PASSIVE_OR_ACTIVE,
         ACTIVE_OPT,
         Opt::value("--max-bytes", Type::Text("size"), Def::Text(crate::cli_put::PUT_MAX_BYTES), "The largest file downloaded again to prove it before removing it; a larger one is left (needs_window)."),
         core::limit(1, 10_000, 200, "How many rows are listed."),
@@ -330,7 +337,7 @@ const RECOVER: Cmd = Cmd {
     args: &[BATCH_ID],
     options: &[
         MAX,
-        PASSIVE,
+        PASSIVE_OR_ACTIVE,
         ACTIVE_OPT,
         Opt::flag("--abandon", "Give the batch up without contacting the server (its server is gone, or recover cannot reach it): it is marked abandoned, the site is free for apply again, and the temporary names it may have left are listed for the person to look at and remove in VibeFTP's window."),
         core::limit(1, 10_000, 200, "How many rows are listed."),
