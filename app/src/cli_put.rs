@@ -1096,14 +1096,25 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     }
     let _writer = writer_lock(svc, &site)?;
     let batch_id = new_id('b', (svc.now_ms)());
-    // Applied once: the mark, naming this batch, is made new before anything is sent.
+    let used = || Failure::refused("The plan was applied already, so nothing was done.", "plan_used");
+    // A plan applied already is refused before the server is contacted.
+    if !plans.read_capped(&format!("{id}.applied"), 1).is_err_and(|e| matches!(e, guard::ReadRefusal::Missing)) {
+        return Err(used());
+    }
     let mark = serde_json::to_vec(&Mark { plan: plan.id.clone(), plan_digest: plan.digest.clone(), batch: batch_id.clone() }).map_err(|_| Failure::new("internal", cli::INTERNAL))?;
-    plans.write(&format!("{id}.applied"), &mark, false).map_err(|e| match e {
-        guard::AtError::Exists => Failure::refused("The plan was applied already, so nothing was done.", "plan_used"),
-        e => Failure::new("io", "The plan's mark could not be written, so nothing was done.").with_detail(e.word()),
-    })?;
+    // The login first: one that is refused (active mode, a cool-down, a busy or unreachable
+    // server, --max) changed nothing and leaves the plan to be applied.
     let open = connect_writer(svc, &site, "apply", deadline)?;
     let engine = open.engine.as_ref();
+    // Applied once: the mark, naming this batch, is made new before anything is looked at or
+    // changed on the server.
+    if let Err(e) = plans.write(&format!("{id}.applied"), &mark, false) {
+        engine.disconnect();
+        return Err(match e {
+            guard::AtError::Exists => used(),
+            e => Failure::new("io", "The plan's mark could not be written, so nothing was done.").with_detail(e.word()),
+        });
+    }
     // The rows derived again against the server now, by the same functions as plan.
     let derived = if plan.kind == "put" { derive_put_remote(engine, &plan.folder, &found, &plan.if_exists, deadline) } else { derive_remote(engine, &plan, deadline) };
     let derived = match derived {
