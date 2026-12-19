@@ -1151,10 +1151,17 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
         let not = |state: &str, reason: &str| obj! { "remote" => path.as_str(), "state" => state, "reason" => reason };
         if !is_change(&row.action) {
             // Nothing to do, as the plan said (a folder or file already there): not a row that
-            // failed, so it is told apart and never makes the answer partial.
+            // failed, so it is told apart and never makes the answer partial. Only while the
+            // second look still says so: a folder or file gone since the plan is not done.
             let there = matches!((plan.kind.as_str(), row.action.as_str()), ("put", "dir" | "skip" | "not_newer") | ("mkdir", "exists"));
-            left += usize::from(there);
-            rows_out.push(not(if there { "exists" } else { "not_done" }, &row.action));
+            if !there {
+                rows_out.push(not("not_done", &row.action));
+            } else if by_key.get(&(row.folder.clone(), row.name.clone())).is_some_and(|(now, _)| now == row) {
+                left += 1;
+                rows_out.push(not("exists", &row.action));
+            } else {
+                rows_out.push(not("not_done", "changed"));
+            }
             continue;
         }
         let Some((now, f)) = by_key.get_mut(&(row.folder.clone(), row.name.clone())) else {
