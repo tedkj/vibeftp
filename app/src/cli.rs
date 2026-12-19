@@ -1491,11 +1491,9 @@ pub(crate) fn open_site_keyed(svc: &Services, saved: &Saved, asked: &str, comman
     }
     let mut s = site.clone();
     let mut key = None;
-    // An address written as one goes to the engine in its own form: a literal never reaches a
-    // resolver as a name.
-    if let Ok(ip) = s.host.parse::<std::net::IpAddr>() {
-        s.host = ip.to_string();
-    }
+    // The host goes to the engine as saved, an address too: the window trusts a server's key or
+    // certificate under that very text, so the same text finds the pin (an address written
+    // another way, as upper-case IPv6, is parsed as an address by the engine's dial either way).
     if s.protocol != Protocol::Sftp && s.ftp_mode == "active" && !ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
         if !passive && !PASSIVE_ALL.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Failure::refused("The site is saved in active FTP mode, which listens for the server's connection; give --passive to connect passively for this command, so nothing was sent.", "active_mode").with_value(v));
