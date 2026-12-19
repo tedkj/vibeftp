@@ -1133,11 +1133,17 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
     let mut work: Vec<Work> = Vec::new();
     let mut batch = Batch { format: BATCH_FORMAT, id: batch_id, plan: plan.id.clone(), plan_digest: plan.digest.clone(), mark: sha256_of(&mark), kind: plan.kind.clone(), site: site.id.clone(), server: plan.server.clone(), folder: plan.folder.clone(), made: (svc.now_ms)(), pid: own_pid(), started: core::process_started(own_pid()), state: "open".into(), items: Vec::new() };
     let mut sum = 0u64;
+    // Rows the plan itself said needed nothing.
+    let mut left = 0usize;
     for row in &plan.rows {
         let path = row_path(&plan, row);
         let not = |state: &str, reason: &str| obj! { "remote" => path.as_str(), "state" => state, "reason" => reason };
         if !is_change(&row.action) {
-            rows_out.push(not("not_done", &row.action));
+            // Nothing to do, as the plan said (a folder or file already there): not a row that
+            // failed, so it is told apart and never makes the answer partial.
+            let there = matches!((plan.kind.as_str(), row.action.as_str()), ("put", "dir" | "skip" | "not_newer") | ("mkdir", "exists"));
+            left += usize::from(there);
+            rows_out.push(not(if there { "exists" } else { "not_done" }, &row.action));
             continue;
         }
         let Some((now, f)) = by_key.get_mut(&(row.folder.clone(), row.name.clone())) else {
@@ -1241,11 +1247,11 @@ fn apply_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<O
         rows_out.push(obj! { "remote" => i.path.as_str(), "action" => i.action.as_str(), "state" => state, "reason" => i.reason.clone(), "size" => i.size, "temp" => temp });
     }
     let done = batch.items.iter().filter(|i| i.state == "done").count();
-    let not = rows_out.len() - done;
-    let summary = format!("{}Did {done} change{} on {}; {not} not done.", if stop.is_some() { "apply stopped: " } else { "" }, if done == 1 { "" } else { "s" }, cli::label(&site));
+    let not = rows_out.len() - done - left;
+    let summary = format!("{}Did {done} change{} on {}; {not} not done{}.", if stop.is_some() { "apply stopped: " } else { "" }, if done == 1 { "" } else { "s" }, cli::label(&site), if left > 0 { format!("; {left} already there and left as planned") } else { String::new() });
     let mut r = J::result(summary, vec![("batch", J::from(batch.id.as_str())), ("plan", J::from(plan.id.as_str())), ("kind", J::from(plan.kind.as_str()))]);
     core::put_list(&mut r, call.parsed(), "rows", rows_out);
-    r.set("counts", obj! { "done" => done, "not_done" => not });
+    r.set("counts", obj! { "done" => done, "not_done" => not, "exists" => left });
     r.set("sent", sent.load(Ordering::Relaxed));
     let error = if let Err(word) = recorded {
         Some(Failure::new("io", "The batch's last state could not be written; recover it.").with_state("record").with_detail(word))
