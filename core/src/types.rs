@@ -99,8 +99,8 @@ impl Site {
 /// kept in `Site::extra` so an older VibeFTP carries it through every save unchanged.
 pub const AGENTS_FIELD: &str = "agents";
 
-/// How many times the site's secret (its password or passphrase) was saved or forgotten, kept in
-/// `Site::extra` as `AGENTS_FIELD` is. The secret itself lives in Credential Manager, so a save
+/// How many times the site's secret (its password or passphrase) was changed or forgotten (the
+/// same one saved again does not count), kept in `Site::extra` as `AGENTS_FIELD` is. The secret itself lives in Credential Manager, so a save
 /// that only types a new password leaves every other field as it was: this count is what shows
 /// in the entry that the login was changed (the command line's cool-down after a refused login
 /// ends on it).

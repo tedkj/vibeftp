@@ -278,7 +278,6 @@ pub async fn site_save(
     })
     .await?;
     site.id = id;
-    let secret_saves = stored.as_ref().map_or(0, |s| s.secret_saves()).max(site.secret_saves());
     // The secret kept as it is only while it still means what it was saved as, and a
     // password given only to an encrypted channel never goes out over plain FTP.
     if password.is_none() && stored.is_some_and(|s| !site.keeps_secret_of(&s)) {
@@ -290,29 +289,47 @@ pub async fn site_save(
     }
     // 2. The keychain, outside the lock.
     let (mut wrote, mut forgot) = (false, false);
+    // The secret now differs from the one stored before: a new one, a changed one, or one
+    // forgotten that was there. The same password saved again changes nothing. A keychain that
+    // cannot be read counts as unchanged (the cool-down it would end lasts 30 minutes at most).
+    let mut secret_changed = false;
     if let Some(pw) = password {
         let id = site.id.clone();
+        let before = if is_new {
+            Ok(None)
+        } else {
+            let (paths, id) = (state.paths.clone(), id.clone());
+            blocking(move || Store::at(&paths)?.get_password(&id)).await
+        };
         if pw.is_empty() {
             keychain(state, move |s| s.delete_password(&id)).await?;
             forgot = true;
+            secret_changed = matches!(before, Ok(Some(_)));
             site.has_password = site.protocol == Protocol::Sftp && !site.key_path.is_empty();
             site.secret_for.clear();
         } else {
+            secret_changed = matches!(&before, Ok(b) if b.as_deref() != Some(pw.as_str()));
             keychain(state, move |s| s.set_password(&id, &pw)).await?;
             site.has_password = true;
             site.secret_for = site.wants_secret().into();
             wrote = true;
         }
     }
-    // A secret saved or forgotten is a change of the login that no other field shows: counted in
-    // the entry, so a reader of sites.json (the command line's cool-down) can tell.
-    if wrote || forgot {
-        site.extra.insert(crate::types::SECRET_SAVES_FIELD.into(), secret_saves.saturating_add(1).into());
-    }
     // 3. Under the lock again, on the newest file.
     let saving = site.clone();
     let saved = with_store(state, move |store| {
         let mut c = store.sites_for_change()?;
+        let mut saving = saving;
+        // A changed secret is a change of the login that no other field shows: counted in the
+        // entry, so a reader of sites.json (the command line's cool-down) can tell. The count is
+        // the stored entry's, as it is now, never the caller's: a window that has not reloaded
+        // since another save must not write an older count back.
+        let count = c.sites.iter().find(|s| s.id == saving.id).map_or(0, |s| s.secret_saves()).saturating_add(u64::from(secret_changed));
+        if count > 0 {
+            saving.extra.insert(crate::types::SECRET_SAVES_FIELD.into(), count.into());
+        } else {
+            saving.extra.remove(crate::types::SECRET_SAVES_FIELD);
+        }
         match (c.sites.iter().position(|s| s.id == saving.id), is_new) {
             (Some(i), false) => c.sites[i] = saving.clone(),
             (None, true) if !c.id_taken(&saving.id) => c.sites.push(saving.clone()),
