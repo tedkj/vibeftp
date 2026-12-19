@@ -1361,7 +1361,8 @@ pub(crate) fn patient_write(own: &guard::OwnFolder, name: &str, body: &[u8], rep
 
 /// sites.json, known_hosts.json and the kept copies' names, read from the config folder held as
 /// itself (`guard::own_folder`, nothing made), each capped. Nothing is renamed, set aside or
-/// written: the window's own loaders do those.
+/// written: the window's own loaders do those. A portable copy's sites come with their local paths
+/// resolved, as the window's store gives them.
 pub(crate) fn load(svc: &Services) -> Result<Saved, Failure> {
     let config = &svc.paths.config;
     let own = match guard::own_folder(config, &[], false) {
@@ -1386,6 +1387,14 @@ pub(crate) fn load(svc: &Services) -> Result<Saved, Failure> {
                 match serde::Deserialize::deserialize(&item) {
                     Ok(s) => sites.push(s),
                     Err(_) => bad += 1,
+                }
+            }
+            // A portable copy keeps the paths on its own drive as `?:\rest`: read as the window
+            // reads them, on the letter the stick has now (a key file there is then judged by
+            // the guard like any other).
+            if let Some(p) = &svc.paths.portable {
+                for s in &mut sites {
+                    vibeftp_core::Portable::site_paths(s, |x| p.resolve(x));
                 }
             }
             (sites, bad)
