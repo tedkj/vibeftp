@@ -988,12 +988,15 @@ pub fn queue_row(t: &Transfer) -> crate::QueueRow {
     let state = match t.status {
         // A size of 0 counts as unknown: an empty file reads "done", not "0 B".
         Status::Active => format!("{}{}", bytes(t.transferred), t.total.filter(|&x| x > 0).map(|x| format!(" / {}", bytes(x))).unwrap_or_default()),
-        Status::Done if t.left_out.is_some() => "incomplete".into(),
+        // A file kept as it was because the server's name differs only by case still left
+        // something out: it reads as incomplete, like any other row with a left-out list.
+        Status::Done | Status::Skipped if t.left_out.is_some() => "incomplete".into(),
         Status::Done => t.total.filter(|&x| x > 0).map(bytes).unwrap_or_else(|| "done".into()),
         s => s.label().into(),
     };
     let progress = match t.status {
         Status::Done => 1.0,
+        Status::Skipped if t.left_out.is_some() => 1.0,
         Status::Active | Status::Error => pct(t.transferred, t.total) as f32 / 100.0,
         _ => -1.0,
     };
@@ -1015,7 +1018,7 @@ pub fn queue_row(t: &Transfer) -> crate::QueueRow {
         failed: t.status == Status::Error,
         active: t.status == Status::Active,
         state: state.into(),
-        dim: (t.status == Status::Done && t.left_out.is_none()) || t.status == Status::Skipped,
+        dim: matches!(t.status, Status::Done | Status::Skipped) && t.left_out.is_none(),
         can_cancel: t.status.live(),
     }
 }
