@@ -13,6 +13,12 @@ use vibeftp_core::types::{AGENTS_FIELD, AGENTS_LEVELS, Bookmark, Kept, Protocol,
 
 const PARALLEL: [u8; 7] = vibeftp_core::types::CONNECTION_CHOICES;
 
+/// The selector's place for a stored connections value: its own, or for a number it does not
+/// offer the nearest choice not above it (5 shows 4, 7 shows 6, 9 and up show 8).
+fn parallel_shown(n: u8) -> usize {
+    PARALLEL.iter().rposition(|&p| p <= n).unwrap_or(0)
+}
+
 pub fn blank_site() -> Site {
     Site {
         id: String::new(),
@@ -285,7 +291,7 @@ impl App {
         ui.set_sm_clear_password(false);
         ui.set_sm_key(site.key_path.as_str().into());
         ui.set_sm_mode(if site.ftp_mode == "active" { 1 } else { 0 });
-        ui.set_sm_parallel(PARALLEL.iter().position(|&p| p == site.parallel).unwrap_or(0) as i32);
+        ui.set_sm_parallel(parallel_shown(site.parallel) as i32);
         ui.set_sm_agents(AGENTS_LEVELS.iter().position(|&l| l == site.agents()).unwrap_or(0) as i32);
         ui.set_sm_rpath(site.remote_path.as_str().into());
         ui.set_sm_lpath(site.local_path.as_str().into());
@@ -346,7 +352,12 @@ impl App {
         if picked != stored {
             s.ftp_mode = picked.into();
         }
-        s.parallel = PARALLEL.get(ui.get_sm_parallel().max(0) as usize).copied().unwrap_or(0);
+        // A number the selector does not offer (5, 7, 9 and up, saved by 0.3.6's site edit) is
+        // kept until the selector is really changed, as the mode above.
+        let picked = ui.get_sm_parallel().max(0) as usize;
+        if picked != parallel_shown(s.parallel) {
+            s.parallel = PARALLEL.get(picked).copied().unwrap_or(0);
+        }
         // What scripts and AI agents may do with the site (VibeFTP-cli.exe): stored only once it
         // is really changed, as the mode above, so a site that has none stays as it is (off).
         let agents = AGENTS_LEVELS.get(ui.get_sm_agents().max(0) as usize).copied().unwrap_or("off");
