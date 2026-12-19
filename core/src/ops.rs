@@ -278,6 +278,7 @@ pub async fn site_save(
     })
     .await?;
     site.id = id;
+    let secret_saves = stored.as_ref().map_or(0, |s| s.secret_saves()).max(site.secret_saves());
     // The secret kept as it is only while it still means what it was saved as, and a
     // password given only to an encrypted channel never goes out over plain FTP.
     if password.is_none() && stored.is_some_and(|s| !site.keeps_secret_of(&s)) {
@@ -302,6 +303,11 @@ pub async fn site_save(
             site.secret_for = site.wants_secret().into();
             wrote = true;
         }
+    }
+    // A secret saved or forgotten is a change of the login that no other field shows: counted in
+    // the entry, so a reader of sites.json (the command line's cool-down) can tell.
+    if wrote || forgot {
+        site.extra.insert(crate::types::SECRET_SAVES_FIELD.into(), secret_saves.saturating_add(1).into());
     }
     // 3. Under the lock again, on the newest file.
     let saving = site.clone();

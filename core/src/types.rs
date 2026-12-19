@@ -99,6 +99,13 @@ impl Site {
 /// kept in `Site::extra` so an older VibeFTP carries it through every save unchanged.
 pub const AGENTS_FIELD: &str = "agents";
 
+/// How many times the site's secret (its password or passphrase) was saved or forgotten, kept in
+/// `Site::extra` as `AGENTS_FIELD` is. The secret itself lives in Credential Manager, so a save
+/// that only types a new password leaves every other field as it was: this count is what shows
+/// in the entry that the login was changed (the command line's cool-down after a refused login
+/// ends on it).
+pub const SECRET_SAVES_FIELD: &str = "secret_saves";
+
 /// The levels of `AGENTS_FIELD`, as stored: `off` (the default: the command line contacts
 /// nothing for this site), `look` (list and download), `change` (also changes on the server:
 /// upload, delete, rename, new folders and permissions, each planned first and then applied).
@@ -114,6 +121,13 @@ impl Site {
             Some("change") => "change",
             _ => "off",
         }
+    }
+}
+
+impl Site {
+    /// `SECRET_SAVES_FIELD` as stored (absent or not a number: 0).
+    pub fn secret_saves(&self) -> u64 {
+        self.extra.get(SECRET_SAVES_FIELD).and_then(|v| v.as_u64()).unwrap_or(0)
     }
 }
 

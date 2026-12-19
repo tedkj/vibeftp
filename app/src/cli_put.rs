@@ -2400,15 +2400,15 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
     if repointed {
         s.extra.remove(AGENTS_FIELD);
     }
-    // A save of the command line's own never lifts a cool-down (only the person's save in the
-    // window does): an edit carries it over to the entry it saves, with its first time.
+    // A cool-down ends on a save that changes the login details, here as in the window; any
+    // other edit carries it over, with its first time.
     let rest = match &stored {
         Some(was) => cli::hold_cooldown(svc, was, a.site.as_deref().unwrap_or(""))?,
         None => None,
     };
     let kept = engine.site_save(s, password, deadline);
-    if let (Some(rest), Ok(k)) = (rest, &kept) {
-        rest.saved(k);
+    if let (Some(rest), Ok(_)) = (rest, &kept) {
+        rest.saved();
     }
     let kept = kept.map_err(save_failure)?;
     let summary = format!("{} the site {}{}.", if a.what == "add" { "Added" } else { "Saved" }, cli::label(&kept), match (repointed, a.password_stdin, closed) {
