@@ -429,6 +429,8 @@ impl ForChange {
     /// What an edit or delete of site `id` that is not in `sites` says.
     pub fn missing(&self, id: &str) -> AppError {
         AppError::Msg(match &self.set_aside {
+            // A read-only copy leaves the damaged file under its own name (`Store::keep_aside`).
+            Some(kept) if kept == SITES => "Your sites file is damaged and could not be set aside because this copy is read-only; this site is not in the list in this window".into(),
             Some(kept) => format!("Your sites file was damaged and kept as {kept}; this site is not in the new list"),
             None if self.kept.iter().any(|v| entry_id(v) == Some(id)) => UNREADABLE_SITE.into(),
             None => "That site no longer exists".into(),
@@ -569,6 +571,10 @@ impl Store {
                 }
                 Ok(SiteList { sites, unreadable: kept.len() })
             }
+            // A read-only copy moves nothing, so it never promises a kept copy.
+            Read::Damaged(why) if self.in_memory() => Err(AppError::Msg(format!(
+                "sites.json is damaged ({why}). It could not be set aside because this copy is read-only, so it stays as it is and the site list starts empty in this window"
+            ))),
             Read::Damaged(why) => Err(AppError::Msg(format!(
                 "sites.json is damaged ({why}). It stays as it is for now; the next site you save or delete starts a new list, and the old file is kept as sites.json.broken"
             ))),

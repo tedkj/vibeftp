@@ -1227,10 +1227,13 @@ fn body(l: Line, call: &Call, svc: &Services, off_pc: &[PathBuf]) -> Outcome<J> 
     // A portable copy whose VibeFTP-data is a link, or has a link as its config or local folder,
     // is refused for every command: its sites, its trusted servers and its records would all be
     // read or written through the link.
-    if let Some(link) = svc.portable.as_deref().and_then(crate::portable::data_link)
+    if let Some(dir) = svc.portable.as_deref()
+        && let Some(link) = crate::portable::data_link(dir)
         && !matches!(l, Line::Core)
     {
-        return Outcome::fail(Failure::refused("VibeFTP-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was read or sent.", "link").with_path(&link));
+        // The folder that is the link, named as it sits beside the exe (VibeFTP-data\config).
+        let named = link.strip_prefix(dir).unwrap_or(&link).display().to_string();
+        return Outcome::fail(Failure::refused(format!("{named} beside the exe leads elsewhere through a link, which the command line never follows, so nothing was read or sent."), "link").with_path(&link));
     }
     // A fresh portable copy whose window never ran has no VibeFTP-data yet: it is made right before
     // a command that may write (a record, a plan, a site, a background run). A failure is left to
