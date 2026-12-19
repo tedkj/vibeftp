@@ -2207,7 +2207,8 @@ pub async fn edit_open(
     discard: bool,
 ) -> Result<String> {
     if read_only(state) {
-        return Err(AppError::Msg("This portable copy's folder cannot be written, so a file cannot be opened for editing here; download it instead".into()));
+        let why = state.paths.portable.as_ref().and_then(|p| p.link.as_deref()).map_or_else(|| "This portable copy's folder cannot be written".to_string(), crate::host::link_text);
+        return Err(AppError::Msg(format!("{why}, so a file cannot be opened for editing here; download it instead")));
     }
     let sess = state.session(&session)?;
     let (_, name) = split_remote(&path);

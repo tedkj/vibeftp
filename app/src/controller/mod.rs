@@ -702,7 +702,7 @@ impl App {
     /// A portable copy's rule for the local folder it remembers (`?:\` for a folder on its own
     /// drive, so it follows the stick to another letter). None for an installed copy.
     fn kept_paths(&self) -> Option<vibeftp_core::Portable> {
-        self.backend.mode().dir().map(|d| vibeftp_core::Portable { drive: crate::portable::drive_of(d), read_only: false })
+        self.backend.mode().dir().map(|d| vibeftp_core::Portable { drive: crate::portable::drive_of(d), read_only: false, link: None })
     }
 
     /// The Portable chip's tip: where this copy keeps its files, that it saves no password, and
@@ -712,7 +712,11 @@ impl App {
         match self.backend.mode() {
             crate::portable::Mode::Installed => String::new(),
             crate::portable::Mode::Portable { dir } => format!("Sites, trusted servers and settings are kept in {}. {PORTABLE_PASSWORDS} {PORTABLE_TRACE}", data(&dir)),
-            crate::portable::Mode::ReadOnly { dir } => format!("{} cannot be written: changes to sites, trusted servers and settings are kept until VibeFTP closes. {PORTABLE_PASSWORDS} {PORTABLE_TRACE}", data(&dir)),
+            // A link is named as the reason: the folder itself may well be writable.
+            crate::portable::Mode::ReadOnly { dir, link } => {
+                let why = link.map_or_else(|| format!("{} cannot be written", data(&dir)), |l| vibeftp_core::host::link_text(&l));
+                format!("{why}: changes to sites, trusted servers and settings are kept until VibeFTP closes. {PORTABLE_PASSWORDS} {PORTABLE_TRACE}")
+            }
         }
     }
 

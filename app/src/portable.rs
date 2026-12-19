@@ -26,8 +26,9 @@ pub enum Mode {
     Installed,
     /// Portable, settings beside the exe.
     Portable { dir: PathBuf },
-    /// Portable, but the exe's folder cannot be written: settings in memory only.
-    ReadOnly { dir: PathBuf },
+    /// Portable, but the exe's folder cannot be written, or `link` (`VibeFTP-data`, or `config` or
+    /// `local` in it) is a link that is never written through: settings in memory only.
+    ReadOnly { dir: PathBuf, link: Option<PathBuf> },
 }
 
 impl Mode {
@@ -39,7 +40,7 @@ impl Mode {
     pub fn dir(&self) -> Option<&Path> {
         match self {
             Mode::Installed => None,
-            Mode::Portable { dir } | Mode::ReadOnly { dir } => Some(dir),
+            Mode::Portable { dir } | Mode::ReadOnly { dir, .. } => Some(dir),
         }
     }
 }
@@ -193,14 +194,16 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
 }
 
 /// The mode for an exe at `exe` (its final path). The window's alone: it writes a probe file. A
-/// `VibeFTP-data` that is a link, or whose `config` or `local` folder is one, counts as a folder
-/// that cannot be written: nothing is written through it.
+/// `VibeFTP-data` that is a link, or whose `config` or `local` folder is one, makes the copy
+/// read-only as a folder that cannot be written does, and is named as the reason: nothing is
+/// written through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
         return Mode::Installed;
     }
-    if !data_root_is_link(&dir) && writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
+    let link = data_link(&dir);
+    if link.is_none() && writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir, link } }
 }
 
 /// Whether `<dir>\VibeFTP-data`, or `config` or `local` right under it, is a link (a junction or
@@ -233,7 +236,7 @@ pub fn paths(dir: &Path, read_only: bool) -> vibeftp_core::Paths {
         config: data.join("config"),
         local_data: data.join("local"),
         home: None,
-        portable: Some(vibeftp_core::Portable { drive: drive_of(dir), read_only }),
+        portable: Some(vibeftp_core::Portable { drive: drive_of(dir), read_only, link: None }),
     }
 }
 

@@ -305,11 +305,13 @@ fn kept_copies_of(dir: &Path, name: &str) -> Result<Vec<(SystemTime, PathBuf)>> 
 /// What the notice about a kept copy of `name` says.
 /// What the notice says when a damaged file could not be set aside because this copy writes
 /// nothing (`Store::keep_aside` on a read-only portable copy).
-fn left_text(name: &str) -> String {
+/// `link`: the data folder that is a link, when that is why (the folder may be writable).
+fn left_text(name: &str, link: Option<&Path>) -> String {
+    let why = link.map_or_else(|| "This copy's folder cannot be written".to_string(), crate::host::link_text);
     if name == SITES {
-        "sites.json is damaged. This copy's folder cannot be written, so the file stays as it is and the site list starts empty in this window.".into()
+        format!("sites.json is damaged. {why}, so the file stays as it is and the site list starts empty in this window.")
     } else {
-        "known_hosts.json is damaged. This copy's folder cannot be written, so the file stays as it is. The host keys and certificates you trusted are not known in this window: VibeFTP asks again on each server's connect, so check each fingerprint with the server's owner.".into()
+        format!("known_hosts.json is damaged. {why}, so the file stays as it is. The host keys and certificates you trusted are not known in this window: VibeFTP asks again on each server's connect, so check each fingerprint with the server's owner.")
     }
 }
 
@@ -516,7 +518,7 @@ impl Store {
         if self.in_memory() {
             MEMORY.lock().unwrap().insert(p.clone(), if name == SITES { "[]" } else { "{}" }.to_string());
             log::warn!(target: "vibeftp", "{name} is damaged and stays as it is: this copy's folder cannot be written");
-            self.tell(left_text(name), p.to_string_lossy().into_owned());
+            self.tell(left_text(name, self.portable.as_ref().and_then(|x| x.link.as_deref())), p.to_string_lossy().into_owned());
             return Ok(p);
         }
         let to = broken_path(&p);

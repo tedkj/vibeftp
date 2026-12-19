@@ -127,7 +127,14 @@ fn main() -> Result<(), slint::PlatformError> {
         (None, portable::Mode::Installed) => host::paths(),
         // The local pane still starts in the user's home folder (only read there).
         (None, portable::Mode::Portable { dir }) => vibeftp_core::Paths { home: host::paths().home, ..portable::paths(dir, false) },
-        (None, portable::Mode::ReadOnly { dir }) => vibeftp_core::Paths { home: host::paths().home, ..portable::paths(dir, true) },
+        (None, portable::Mode::ReadOnly { dir, link }) => {
+            let mut p = portable::paths(dir, true);
+            // The engine's notices name the link when that is why nothing is written.
+            if let Some(x) = p.portable.as_mut() {
+                x.link = link.clone();
+            }
+            vibeftp_core::Paths { home: host::paths().home, ..p }
+        }
     };
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
     // old binding is gone (`dev_probe`).

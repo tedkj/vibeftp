@@ -4,7 +4,7 @@
 
 use crate::error::Result;
 use crate::types::{Conflict, EditChanged, LogLine, Progress, SessionState, Skipped};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What the engine reports while it works.
 pub enum Event {
@@ -63,6 +63,15 @@ pub struct Portable {
     /// The copy's folder cannot be written (a locked stick): sites and trusted servers are read,
     /// changes are kept in memory until the window closes, and nothing is written.
     pub read_only: bool,
+    /// Why it is read-only when the folder could be written: VibeFTP-data, or `config` or `local`
+    /// in it, is this link, which the copy never writes through.
+    pub link: Option<PathBuf>,
+}
+
+/// What the window says of a read-only portable copy whose data folder is `link`: it is a link,
+/// and not used (the folder itself may well be writable).
+pub fn link_text(link: &Path) -> String {
+    format!("{} is a link to another place, which this copy cannot use", link.display())
 }
 
 /// What `?:\` stands for in a kept path: the portable copy's own drive. `?` is never a drive
