@@ -1823,9 +1823,10 @@ pub(crate) struct Open {
 
 /// The site's login details looked at again under its login lock: an entry saved with another
 /// login since it was read would be tried as it was, and a refusal marked for the old login, which
-/// would rest nothing. Nothing is sent then.
+/// would rest nothing. The Agents switch too: a site switched to Off in the window since it was
+/// read is not logged in to. Nothing is sent then. (The cool-down's own compare is the login only.)
 pub(crate) fn still_saved_as(svc: &Services, read: &Site, asked: &str, command: &str) -> Result<(), Failure> {
-    if pick(&load(svc)?.sites, asked, command).ok().map(entry_hash) == Some(entry_hash(read)) {
+    if pick(&load(svc)?.sites, asked, command).ok().map(|s| (entry_hash(s), s.agents())) == Some((entry_hash(read), read.agents())) {
         return Ok(());
     }
     Err(Failure::new("busy", "The site was saved again while this command was starting, so nothing was sent; run it again.").with_state("login_busy").with_value(OsStr::new(asked)))
