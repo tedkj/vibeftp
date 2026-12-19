@@ -303,6 +303,16 @@ fn kept_copies_of(dir: &Path, name: &str) -> Result<Vec<(SystemTime, PathBuf)>> 
 }
 
 /// What the notice about a kept copy of `name` says.
+/// What the notice says when a damaged file could not be set aside because this copy writes
+/// nothing (`Store::keep_aside` on a read-only portable copy).
+fn left_text(name: &str) -> String {
+    if name == SITES {
+        "sites.json is damaged. This copy's folder cannot be written, so the file stays as it is and the site list starts empty in this window.".into()
+    } else {
+        "known_hosts.json is damaged. This copy's folder cannot be written, so the file stays as it is. The host keys and certificates you trusted are not known in this window: VibeFTP asks again on each server's connect, so check each fingerprint with the server's owner.".into()
+    }
+}
+
 fn aside_text(name: &str, kept: &str) -> String {
     if name == SITES {
         format!("sites.json was damaged and is kept as {kept}. The site list starts over from here; the sites you had are in that file.")
@@ -498,6 +508,15 @@ impl Store {
     /// modified time becomes the moment it was set aside.
     fn keep_aside(&self, name: &str) -> Result<PathBuf> {
         let p = self.dir.join(name);
+        // A copy that writes nothing moves nothing: the damaged file stays where it is and under
+        // its own name, and this window goes on from an empty one in memory (a locked stick
+        // could not rename it; a data folder that is a link must not be renamed through).
+        if self.in_memory() {
+            MEMORY.lock().unwrap().insert(p.clone(), if name == SITES { "[]" } else { "{}" }.to_string());
+            log::warn!(target: "vibeftp", "{name} is damaged and stays as it is: this copy's folder cannot be written");
+            self.tell(left_text(name), p.to_string_lossy().into_owned());
+            return Ok(p);
+        }
         let to = broken_path(&p);
         fs::rename(&p, &to).map_err(|e| AppError::Msg(format!("{name} is damaged and could not be set aside ({e}); nothing was changed")))?;
         let _ = fs::OpenOptions::new().write(true).open(&to).and_then(|f| f.set_modified(SystemTime::now()));
@@ -599,6 +618,10 @@ impl Store {
     /// A crash between the first temp write and its rename leaves the data in a temp file: the
     /// newest one that parses becomes sites.json (only while there is none).
     fn recover_tmp(&self) {
+        // A copy that writes nothing renames nothing either.
+        if self.in_memory() {
+            return;
+        }
         let Ok(rd) = fs::read_dir(&self.dir) else { return };
         let mut tmps: Vec<(SystemTime, PathBuf)> = rd
             .flatten()
