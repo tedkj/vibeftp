@@ -203,7 +203,7 @@ const TREE: Cmd = Cmd {
         PASSIVE,
     ],
     examples: &["tree \"My site\" /public_html --since 24h", "tree \"My site\" /var/log/app --depth 2"],
-    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total (those, and after a dropped connection the folders the walk never reached), items_too_long (items whose server path is over 16384 characters: counted, never listed). Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got. A connection that drops on the way: error partial (detail the kind), the result as far as it got. The folder itself not listed: error io, as ls answers.",
+    result: "summary, root, items [ { path, type, size, modified } ] (with --since only those changed since), items_total, more, counts { files, folders, links, bytes } (everything walked), since (null without --since), depth_cut (folders not entered for --depth), truncated (the walk stopped at its bound of 200000 items), unread [ { path, detail } ] (folders the server would not list, its words capped), unread_total (those, and after a dropped connection the folders the walk never reached), items_too_long (items whose server path is over 16384 characters: counted, never listed). Links are listed and never entered; at most 200000 items and 64 MB of folder paths are walked (truncated). Stopped by --max: error partial (state deadline), the result as far as it got. A connection that drops on the way: error partial (state network, detail the kind), the result as far as it got. The folder itself not listed: error io, as ls answers.",
     values: &[("type", &["file", "folder", "link"])],
     startable: true,
     ends: true,
@@ -375,7 +375,7 @@ const START: Cmd = Cmd {
 
 const STATUS: Cmd = Cmd {
     examples: &["status 20261130-140000-3fa2"],
-    result: "summary (made again from the numbers: it never names a site, a host or a path), state, run, command, phase, progress, outcome (as start says, rebuilt from the run file with every field checked; nothing else of the file is printed), error { code, message, state } when the run ended with one (io, state ended_unfinished: its process ended before it finished), stale, quiet_ms (how long a going run's file has not been rewritten), settled (true when status found the run's process gone and settled the run as failed first; runs and stop do the same), source: \"file\" when a path was given. A run that ended but whose last save did not land is answered in the state it ended in, and its summary says the numbers are from the save before (runs says the same). A file that is not a VibeFTP run file is refused (state not_run_file).",
+    result: "summary (made again from the numbers: it never names a site, a host or a path), state, run, command, phase, progress, outcome (as start says, rebuilt from the run file with every field checked; nothing else of the file is printed), error { code, message, state, detail (a dropped connection's kind) } when the run ended with one (io, state ended_unfinished: its process ended before it finished), stale, quiet_ms (how long a going run's file has not been rewritten), settled (true when status found the run's process gone and settled the run as failed first; runs and stop do the same), source: \"file\" when a path was given. A run that ended but whose last save did not land is answered in the state it ended in, and its summary says the numbers are from the save before (runs says the same). A file that is not a VibeFTP run file is refused (state not_run_file).",
     ..core::STATUS
 };
 
@@ -2285,7 +2285,8 @@ fn tree(call: &Call, svc: &Services, asked: &str, path: &str, since: Option<i64>
         return Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk did not finish within --max; the result is as far as it got.").with_state("deadline")) };
     }
     if let Some(kind) = dropped {
-        return Outcome { result: Some(r), error: Some(Failure::new("partial", "The connection dropped, so the walk stopped; the result is as far as it got.").with_detail(kind)) };
+        // A state as well as the kind: a background run's status keeps only declared words.
+        return Outcome { result: Some(r), error: Some(Failure::new("partial", "The connection dropped, so the walk stopped; the result is as far as it got.").with_state("network").with_detail(kind)) };
     }
     match halted {
         Some("stopped") => Outcome { result: Some(r), error: Some(Failure::new("partial", "The walk was asked to stop (stop); the result is as far as it got.").with_state("stopped")) },

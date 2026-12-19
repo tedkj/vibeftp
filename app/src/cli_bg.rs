@@ -20,8 +20,8 @@
 //! WHAT IS NEVER TRUSTED. `status` and `runs` rebuild every answer from typed, re-validated fields
 //! of the run file (`RunDoc::from_value`): ids by their shape, words from fixed lists, numbers as
 //! numbers, the few paths and server paths as string values only, the summary made again from the
-//! numbers (it never names a site, a host or a path); an error keeps only its code and a state word
-//! VibeFTP declares, with our own sentence. A run whose copy died is settled as failed
+//! numbers (it never names a site, a host or a path); an error keeps only its code, a state word
+//! VibeFTP declares and a dropped connection's kind from a fixed list, with our own sentence. A run whose copy died is settled as failed
 //! (`cli_runs::settle`). Nothing here starts a program: only `cli_runs` does (the detached copy of
 //! this exe); nothing here holds a secret (the copy connects through the engine as any command
 //! does).
@@ -504,8 +504,17 @@ fn rebuilt_error(doc: &V) -> Option<Option<J>> {
     if let Some(s) = state {
         j.set("state", s);
     }
+    // A dropped connection's kind, as the command said it, when it is one of the engine's fixed
+    // words for that (anything else in the file is not printed).
+    if let Some(d) = e.get("detail").and_then(V::as_str).and_then(|d| CONNECTION_KINDS.into_iter().find(|k| *k == d)) {
+        j.set("detail", d);
+    }
     Some(Some(j))
 }
+
+/// The kinds the engine gives an error of a link that dropped (`AppError::kind` of every error
+/// `is_connection_error` takes).
+const CONNECTION_KINDS: [&str; 10] = ["connection_dropped", "timed_out", "connection_refused", "not_connected", "io", "ssh", "sftp", "ftp_reply 421", "sftp_status connectionlost", "sftp_status noconnection"];
 
 fn not_run_file(p: &Path) -> Failure {
     Failure::refused("That is not a VibeFTP run file.", "not_run_file").with_path(p)
