@@ -156,9 +156,9 @@ in `SHA256SUMS.txt` as well.
 
 Run from a USB stick (or with a file named `portable` next to the exe), VibeFTP keeps its sites,
 known hosts and preferences in `VibeFTP-data\config` beside the exe, and edit copies and the
-command line's records in `VibeFTP-data\local`, instead of in your profile. The PC's own disk is
-never a stick: on the drive that holds Windows or your app data, only the `portable` file makes a
-copy portable, also when Windows itself runs from a USB disk. A portable copy saves
+command line's records in `VibeFTP-data\local`, instead of in your profile. A copy on the drive
+that holds Windows or your AppData folder is never taken for a stick; only a file named `portable`
+makes it portable, also when Windows itself runs from a USB disk. A portable copy saves
 no passwords: Windows Credential Manager belongs to this Windows user on this PC, not to the stick,
 so VibeFTP asks for the password at each connect (the command line answers `secret_missing`). The
 pinned host keys and certificates travel with the stick. A local folder or key file on the stick's
