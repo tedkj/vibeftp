@@ -37,6 +37,9 @@ pub struct Ctx {
     pub inflight: Arc<Mutex<Option<(String, u64, bool)>>>,
     /// (path, reason) of what could not be transferred and was left out (reported at the end).
     pub skipped: Arc<Mutex<Vec<(String, String)>>>,
+    /// A file was left as it is by the answer to its question (Skip, or Resume on one that was
+    /// whole already): nothing was sent for it. Never set by a rerun that finds every byte landed.
+    pub kept: Arc<AtomicBool>,
     /// (size, mtime) of the source the in-flight file was read from: the local file of an
     /// upload, the server's file of a download (0 = unknown). A retry after a reconnect must
     /// not continue a different file.
@@ -1595,6 +1598,8 @@ impl Remote {
                                 None => {
                                     if resuming {
                                         mark_downloaded_off(local, &ctx.host_url).await; // every byte landed before the link died
+                                    } else {
+                                        ctx.kept.store(true, Ordering::Relaxed);
                                     }
                                     *ctx.inflight.lock().unwrap() = None;
                                     (ctx.report)(remote, src.0, Some(src.0));
@@ -1829,6 +1834,9 @@ impl Remote {
                                 if !exact {
                                     // Not the same name: the file itself never went up.
                                     ctx.skip(remote, "a file whose name differs only by case or accents is on the server");
+                                }
+                                if !resuming {
+                                    ctx.kept.store(true, Ordering::Relaxed);
                                 }
                                 (ctx.report)(remote, src.0, Some(src.0));
                                 ctx.done.lock().unwrap().insert(key);

@@ -14,6 +14,10 @@ pub enum Event {
     Conflict(Conflict),
     /// Items a tree transfer left out, with why.
     Skipped(Skipped),
+    /// A transfer of one file ended with nothing sent, by the answer to its question: Skip, or
+    /// Resume on a file that was whole already. The destination is as it was. Like `Skipped`, it
+    /// may reach the host before or after the transfer's own result.
+    LeftAsIs { id: String },
     /// Connections in a session's pool, with an optional note ("Reconnecting…").
     SessionState(SessionState),
     /// An edit copy was saved (it stopped changing): queue its upload.

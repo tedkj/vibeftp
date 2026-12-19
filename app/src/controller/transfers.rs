@@ -71,6 +71,9 @@ pub struct Transfer {
     pub edit: bool,
     /// Items a tree transfer left out, with why.
     pub left_out: Option<Vec<(String, String)>>,
+    /// The engine said this one file was left as it is (the answer was Skip, or Resume on a file
+    /// already whole): it ends as skipped, not as done.
+    pub kept: bool,
 }
 
 pub type TRef = Rc<RefCell<Transfer>>;
@@ -160,7 +163,7 @@ impl App {
                 }
                 Status::Queued => s.pending += 1,
                 Status::Error => s.failed += 1,
-                Status::Done if t.left_out.is_some() => s.failed += 1,
+                Status::Done | Status::Skipped if t.left_out.is_some() => s.failed += 1,
                 Status::Done => s.done += 1,
                 _ => {}
             }
@@ -442,6 +445,7 @@ impl App {
                 batch,
                 edit: t.edit,
                 left_out: None,
+                kept: false,
             }));
             self.by_id.borrow_mut().insert(id, row.clone());
             self.queue.borrow_mut().push(row.clone());
@@ -567,7 +571,8 @@ impl App {
             let mut tb = t.borrow_mut();
             match r {
                 Ok(()) => {
-                    tb.status = Status::Done;
+                    // Nothing was sent for a file the answer left as it is.
+                    tb.status = if tb.kept { Status::Skipped } else { Status::Done };
                     if let Some(total) = tb.total {
                         tb.transferred = total;
                     }
@@ -819,11 +824,26 @@ impl App {
         // The event may come before or after the transfer's own result.
         let finished = {
             let tb = t.borrow();
-            tb.status == Status::Done && self.st.borrow().session.as_deref() == Some(tb.session.as_str())
+            matches!(tb.status, Status::Done | Status::Skipped) && self.st.borrow().session.as_deref() == Some(tb.session.as_str())
         };
         if finished {
             self.toast_left_out(&t);
         }
+        self.push_transfers();
+    }
+
+    /// One file was left as it is by the answer to its question: its row ends as skipped. The
+    /// event may come before or after the transfer's own result.
+    pub(crate) fn on_left_as_is(&self, id: &str) {
+        let Some(t) = self.by_id.borrow().get(id).cloned() else { return };
+        {
+            let mut tb = t.borrow_mut();
+            tb.kept = true;
+            if tb.status == Status::Done {
+                tb.status = Status::Skipped;
+            }
+        }
+        self.notify_row(&t);
         self.push_transfers();
     }
 

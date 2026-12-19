@@ -855,6 +855,7 @@ impl App {
             Event::Progress(p) => self.on_progress(p),
             Event::Conflict(c) => self.on_conflict(c),
             Event::Skipped(s) => self.on_skipped(s),
+            Event::LeftAsIs { id } => self.on_left_as_is(&id),
             Event::EditChanged(e) => self.on_edit_changed(e),
             Event::Notice { text, path } => {
                 // Told here: no other window tells about this kept copy again.

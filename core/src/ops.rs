@@ -1158,6 +1158,7 @@ pub async fn download_into(
         done: Arc::new(Mutex::new(std::collections::HashSet::new())),
         inflight: Arc::new(Mutex::new(None)),
         skipped: Arc::new(Mutex::new(Vec::new())),
+        kept: Default::default(),
         source: Arc::new(Mutex::new(None)),
         answers: Arc::new(Mutex::new(HashMap::new())),
         created: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -1195,6 +1196,7 @@ pub async fn upload_from(state: &Core, session: String, remote: String, file: st
         done: Arc::new(Mutex::new(std::collections::HashSet::new())),
         inflight: Arc::new(Mutex::new(None)),
         skipped: Arc::new(Mutex::new(Vec::new())),
+        kept: Default::default(),
         source: Arc::new(Mutex::new(None)),
         answers: Arc::new(Mutex::new(HashMap::new())),
         created: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -1914,6 +1916,7 @@ fn make_ctx(
         done: Arc::new(Mutex::new(std::collections::HashSet::new())),
         inflight: Arc::new(Mutex::new(None)),
         skipped: Arc::new(Mutex::new(Vec::new())),
+        kept: Default::default(),
         source: Arc::new(Mutex::new(None)),
         answers: Arc::new(Mutex::new(HashMap::new())),
         created: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -2094,6 +2097,17 @@ pub async fn transfer(
     if !skipped.is_empty() && !matches!(result, Err(AppError::Cancelled)) {
         let (names, reasons) = skipped.into_iter().unzip();
         state.host.emit(Event::Skipped(Skipped { id: id.clone(), names, reasons }));
+    }
+    // One file, and the answer left it as it is: the host is told, so its row does not read as
+    // sent. (A folder's files are told apart by what they are, not by this.)
+    if result.is_ok() && ctx.kept.load(Ordering::Relaxed) {
+        let one_file = match dir {
+            "download" => !is_dir,
+            _ => !tokio::fs::metadata(verbatim(&src)).await.map(|m| m.is_dir()).unwrap_or(is_dir),
+        };
+        if one_file {
+            state.host.emit(Event::LeftAsIs { id: id.clone() });
+        }
     }
     result
 }
