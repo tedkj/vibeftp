@@ -100,8 +100,8 @@ impl Site {
 pub const AGENTS_FIELD: &str = "agents";
 
 /// The levels of `AGENTS_FIELD`, as stored: `off` (the default: the command line contacts
-/// nothing for this site), `look` (list and download), `change` (also changes, in a later
-/// release; for now the same as `look`).
+/// nothing for this site), `look` (list and download), `change` (also changes on the server:
+/// upload, delete, rename, new folders and permissions, each planned first and then applied).
 pub const AGENTS_LEVELS: [&str; 3] = ["off", "look", "change"];
 
 impl Site {

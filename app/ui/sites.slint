@@ -286,7 +286,7 @@ export component SiteManager {
                             selected <=> root.f-agents;
                             changed => { root.edited(); }
                         }
-                        Hint { text: root.f-agents == 0 ? "scripts and AI agents can't use this site" : root.f-agents == 1 ? "scripts and AI agents can list and download, never change" : "scripts and AI agents can list and download; changes come in a later version"; }
+                        Hint { text: root.f-agents == 0 ? "scripts and AI agents can't use this site" : root.f-agents == 1 ? "scripts and AI agents can list and download, never change" : "scripts and AI agents can also upload, delete, rename and set permissions"; }
                     }
                     HorizontalLayout {
                         spacing: 12px;
