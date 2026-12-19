@@ -710,7 +710,9 @@ fn plan(engine: &dyn Engine, start: &str, asked: &str, budget: &mut Budget, to_s
     let name = vibeftp_core::types::split_remote(&path).1;
     let local = |rel: &[String]| Some(rel.iter().fold(to_shown.to_path_buf(), |p, n| p.join(n)).to_string_lossy().into_owned());
     if name.is_empty() || name == "." || name == ".." {
-        rows.push(Row::new(&path, None, None, "skipped", Some("special")));
+        // The root, or a path ending in . or ..: it has no name to land under in --to, so nothing
+        // of it is downloaded. Failed, not skipped: the command must not end as if it were done.
+        rows.push(Row::new(&path, None, None, "failed", Some("special")));
         return Ok(());
     }
     if let Some(why) = name_refused(&name) {

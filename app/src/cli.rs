@@ -208,7 +208,7 @@ const GET: Cmd = Cmd {
     purpose: "Download files and folders from a site into a folder on this PC or on a mapped drive. A file already there is left as it is unless --if-exists says otherwise, as the window asks. A folder is fetched whole, below it too, never through a link: at most 64 levels deep, --max-items files and folders and 64 MB of their paths in all (more is refused, too_many, before anything is downloaded).",
     args: &[
         SITE,
-        Arg { name: "path", ty: Type::Text("remote path"), required: true, many: true, meaning: "The files or folders on the server (a path without a leading / is taken from the folder the login starts in). Each lands in --to under its own name; a folder brings what is below it." },
+        Arg { name: "path", ty: Type::Text("remote path"), required: true, many: true, meaning: "The files or folders on the server (a path without a leading / is taken from the folder the login starts in). Each lands in --to under its own name; a folder brings what is below it. The server's root (/), or a path ending in . or .., has no name to land under and is not taken (failed, special): name the folders in it." },
     ],
     options: &[
         Opt::value("--to", Type::Path, Def::None, "Required: the folder to download into. It must be there already (it is never made), on one of this PC's own disks or on a drive letter mapped to a server (a share written as \\\\server\\share is refused: give its drive letter), and not inside VibeFTP's own folders; elevated, not inside Windows, Program Files or a Startup folder either. Folders below it are made as needed; a link met below it is never followed (that part is skipped, link)."),
