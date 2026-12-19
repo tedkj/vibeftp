@@ -17,6 +17,8 @@ use std::path::Path;
 
 /// This copy's files: the exe at `exe` (`own_exe`) and, when installed, `uninstall.exe` and
 /// `VibeFTP-cli.exe` beside it (the command line counts only where the release list names it);
+/// a portable copy has no uninstaller, and its command line is looked at when it is there (the
+/// zip ships the same two exes: one deleted from a stick is nothing wrong, one swapped is);
 /// and whether the exe there is still the one this process started from. `started` is
 /// that file's identity as the process started (`exe_identity`, taken in `controller::Check::system`
 /// and handed to every check), an input so a test can swap the file under it. The
@@ -27,6 +29,12 @@ pub fn inspect_from(started: Option<(u32, u64)>, exe: &Path, installed: bool) ->
     if installed && let Some(dir) = exe.parent() {
         files.push((crate::check::UNINSTALLER, dir.join(crate::check::UNINSTALLER)));
         files.push((crate::check::CLI, dir.join(crate::check::CLI)));
+    }
+    if !installed
+        && let Some(cli) = exe.parent().map(|d| d.join(crate::check::CLI))
+        && std::fs::symlink_metadata(&cli).is_ok()
+    {
+        files.push((crate::check::CLI, cli));
     }
     let before = identity(exe);
     let files = files.into_iter().map(|(name, path)| File { name: name.into(), sig: signature(&path), hash: sha256_file(&path) }).collect();

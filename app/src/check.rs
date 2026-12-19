@@ -420,7 +420,7 @@ pub fn rows(release: &Release, local: &Local, fetched: Fetched) -> Rows {
             Err(ListError::BadSignature) => (row(Dot::Danger, "The release list didn't pass its signature check, so it was ignored."), row(Dot::Idle, "Not known: the release list was ignored.")),
             Err(ListError::OtherApp(other)) => (row(Dot::Danger, format!("The release list is for another app ({other}), so it was ignored.")), row(Dot::Idle, "Not known: the release list was ignored.")),
             Err(ListError::Unreadable(why)) => (row(Dot::Warn, format!("The release list couldn't be read ({why}), so the files weren't compared.")), row(Dot::Idle, "Not known: the release list couldn't be read.")),
-            Ok(list) => (files_row(release.version, local, &list), version_row(release.version, &list)),
+            Ok(list) => (files_row(release.version, local, &list), version_row(release.version, &list, local.portable)),
         },
     };
     Rows { signature, files, version }
@@ -541,6 +541,8 @@ pub fn files_row(running: &str, local: &Local, list: &List) -> Row {
     }
     match files.as_slice() {
         [one] => row(Dot::Ok, format!("{} matches release {running}.", one.name)),
+        // A portable copy whose command line is beside it and listed: both were compared.
+        [exe, cli] if local.portable => row(Dot::Ok, format!("{} and {} match release {running}.", exe.name, cli.name)),
         // A loose copy whose command line is beside it and listed: both were compared.
         [exe, _, cli] if loose && cli.hash != Hash::Missing => row(Dot::Ok, format!("{} and {} match release {running}. No uninstaller beside them, so only those two were compared.", exe.name, cli.name)),
         [exe, ..] if loose => row(Dot::Ok, format!("{} matches release {running}. No uninstaller beside it, so only the exe was compared.", exe.name)),
@@ -552,11 +554,12 @@ pub fn files_row(running: &str, local: &Local, list: &List) -> Row {
 
 /// The Version row: the running version against the list's latest. A newer one is VibeFTP's
 /// updater's to offer (Check for updates, and the quiet look at start unless that is off), not
-/// the website's.
-pub fn version_row(running: &str, list: &List) -> Row {
+/// the website's. A portable copy has no updater and no such menu item: its row names the zip.
+pub fn version_row(running: &str, list: &List, portable: bool) -> Row {
     use std::cmp::Ordering;
     match compare(&list.latest, running) {
         Some(Ordering::Equal) => row(Dot::Ok, format!("{running} is the latest.")),
+        Some(Ordering::Greater) if portable => row(Dot::Warn, format!("{} is out. A portable copy does not update itself: get the new portable zip from the release page.", list.latest)),
         Some(Ordering::Greater) => row(Dot::Warn, format!("{} is out. Use Check for updates in the menu to get it.", list.latest)),
         Some(Ordering::Less) => row(Dot::Idle, format!("{running} is newer than the latest release ({}).", list.latest)),
         None => row(Dot::Idle, format!("{running} can't be compared with the release list's latest.")),
