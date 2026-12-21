@@ -73,11 +73,14 @@ const HASH_LIMIT: u64 = 64 * 1024 * 1024;
 enum Content {
     /// SHA-256 of the bytes.
     Hash([u8; 32]),
-    /// Over `HASH_LIMIT`, not read: equal to nothing, so such a copy is never taken for sent (not
-    /// read is not proven). It is named as unsent and kept.
+    /// Over `HASH_LIMIT`, not read; or, in the record of a save, a copy that read differently once
+    /// its upload had landed than before it opened (what went up is not known). Equal to nothing,
+    /// and a record holding it never falls back to the stamp, so such a copy is never taken for
+    /// sent (not read is not proven): it is named as unsent and kept.
     Unproven,
     /// Could not be read: equal to nothing, so such a copy counts as holding unsent edits unless
-    /// a program holds it and its stamp is unchanged (`unsent`).
+    /// a program holds it and its stamp is unchanged, or the record has no content either and
+    /// the stamp is unchanged (`unsent`).
     Unread,
 }
 
@@ -127,12 +130,16 @@ fn content_of(p: &Path) -> Content {
 /// (`sent`: what it got). A copy that cannot be read because a program holds it (an editor that
 /// shares no read access) is judged by its stamp alone: unchanged, it is busy, not unsent, so it
 /// stays listed without a word and goes once it is let go. Unreadable with nothing holding it,
-/// it counts as unsent. A record taken while a program held the copy has no content to compare
-/// (the upload may still have read it once let go), so the stamp alone decides, as it did before
-/// contents were compared.
+/// it counts as unsent (unless the record has no content either, below). A record taken while a
+/// program held the copy has no content to compare (the upload may still have read it once let
+/// go), so the stamp alone decides, as it did before contents were compared. A record that
+/// proves nothing (`Content::Unproven`) is unsent whatever the copy and its stamp.
 fn unsent(p: &Path, now: Option<Sig>, sent: Option<Sig>) -> bool {
     if now == sent {
         return false;
+    }
+    if matches!(sent, Some((_, _, Content::Unproven))) {
+        return true;
     }
     if let (Some((len, ms, _)), Some((was_len, was_ms, Content::Unread))) = (now, sent) {
         return (len, ms) != (was_len, was_ms);
@@ -142,6 +149,19 @@ fn unsent(p: &Path, now: Option<Sig>, sent: Option<Sig>) -> bool {
         _ => false,
     };
     !busy
+}
+
+/// The record of a save that went up: `before`, read as the save started, if the copy still reads
+/// the same once the upload has landed (`after`). The transfer opens the copy later than that
+/// first reading, so a save made in between (same length, same modified time on FAT) is what
+/// went up; when the readings differ, what the server got is not known, and the record says so.
+/// A first reading taken while a program held the copy keeps its own rule (`unsent`).
+fn edit_sent(before: Sig, after: Option<Sig>) -> Sig {
+    if Some(before) == after || matches!(before.2, Content::Unread) {
+        before
+    } else {
+        (before.0, before.1, Content::Unproven)
+    }
 }
 
 struct EditCopy {
@@ -2095,7 +2115,7 @@ pub async fn transfer(
     // sent anywhere else it is a plain upload, and the copy still holds what that file never got.
     let edit_of = |c: &EditCopy| dir == "upload" && c.session == session && c.remote == dst;
     // A save: what the copy holds as it starts, recorded as what the server has once it lands
-    // (a change made during the upload then still counts as unsent).
+    // if the copy still holds it then (`edit_sent`).
     let edit_sig = if state.copies.lock().unwrap().get(&src).is_some_and(edit_of) { sig_of(Path::new(&src)) } else { None };
     // And the server's file as last seen: one that changed since (someone else saved it) is
     // asked about like any other overwrite, never replaced unasked.
@@ -2194,6 +2214,7 @@ pub async fn transfer(
         || ctx.answers.lock().unwrap().get(&dst) == Some(&Policy::Skip)
         || !ctx.skipped.lock().unwrap().is_empty();
     if let (Some(sig), Ok(()), false) = (edit_sig, &result, kept_theirs) {
+        let sig = edit_sent(sig, sig_of(Path::new(&src)));
         if let Some(c) = state.copies.lock().unwrap().get_mut(&src) {
             c.sig = Some(sig);
             c.server = edit_now;
