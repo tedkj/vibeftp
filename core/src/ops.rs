@@ -61,17 +61,21 @@ fn stamp_of(p: &Path) -> Option<Stamp> {
 /// copy keeps its edit copies), and the same comparison decides whether a copy may be deleted.
 type Sig = (u64, u64, Content);
 
-/// Copies over this size are not read for their signature: the stamp alone decides, so a big
-/// file never makes stopping, a disconnect or closing slow.
-const HASH_LIMIT: u64 = 4 * 1024 * 1024;
+/// Copies over this size are not read for their signature, so a big file never makes stopping,
+/// a disconnect or closing slow; such a copy is never taken for sent (`Content::Unproven`). 64 MB
+/// is well above the 25 MB from which the window asks before it opens a file, and is read in
+/// pieces, never whole into memory: from the disk cache, where a copy just saved or downloaded
+/// is, that is a fraction of a second; from a slow USB stick a few seconds at worst.
+const HASH_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// What an edit copy holds, as its signature compares it.
 #[derive(Clone, Copy, Debug)]
 enum Content {
     /// SHA-256 of the bytes.
     Hash([u8; 32]),
-    /// Over `HASH_LIMIT`: not read.
-    Large,
+    /// Over `HASH_LIMIT`, not read: equal to nothing, so such a copy is never taken for sent (not
+    /// read is not proven). It is named as unsent and kept.
+    Unproven,
     /// Could not be read: equal to nothing, so such a copy counts as holding unsent edits unless
     /// a program holds it and its stamp is unchanged (`unsent`).
     Unread,
@@ -81,7 +85,6 @@ impl PartialEq for Content {
     fn eq(&self, other: &Content) -> bool {
         match (self, other) {
             (Content::Hash(a), Content::Hash(b)) => a == b,
-            (Content::Large, Content::Large) => true,
             _ => false,
         }
     }
@@ -90,20 +93,34 @@ impl PartialEq for Content {
 fn sig_of(p: &Path) -> Option<Sig> {
     let (len, ms) = stamp_of(p)?;
     if len > HASH_LIMIT {
-        return Some((len, ms, Content::Large));
+        return Some((len, ms, Content::Unproven));
     }
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(p).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, HASH_LIMIT + 1), &mut bytes));
-    let content = match read {
-        Ok(_) if bytes.len() as u64 <= HASH_LIMIT => {
-            let mut h = [0u8; 32];
-            h.copy_from_slice(&russh::keys::HashAlg::Sha256.digest(&bytes));
-            Content::Hash(h)
+    Some((len, ms, content_of(p)))
+}
+
+/// SHA-256 of a copy's bytes, read in pieces. A copy that grew past `HASH_LIMIT` since its
+/// length was read is `Unproven`.
+fn content_of(p: &Path) -> Content {
+    use russh::keys::ssh_key::sha2::{Digest, Sha256};
+    let Ok(mut f) = std::fs::File::open(p) else { return Content::Unread };
+    let (mut hash, mut buf, mut read) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
+    loop {
+        match std::io::Read::read(&mut f, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                read += n as u64;
+                if read > HASH_LIMIT {
+                    return Content::Unproven;
+                }
+                hash.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Content::Unread,
         }
-        Ok(_) => Content::Large,
-        Err(_) => Content::Unread,
-    };
-    Some((len, ms, content))
+    }
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&hash.finalize());
+    Content::Hash(h)
 }
 
 /// Whether an edit copy, `now` as `sig_of` just read it, holds edits the server never got
