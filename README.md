@@ -71,8 +71,10 @@ server (a share written as `\\server\share` is refused: give its drive letter), 
 folder's handle, one name at a time and never through a link; each file comes down into a
 temporary file and takes its name only when it is whole. A file already there is left as it is
 unless `--if-exists` says otherwise: `overwrite` replaces it, `newer` only when the server's copy
-is newer, `resume` goes on from the end of a shorter file, as the window's Resume. A folder or a
-link at the name is never replaced. A server's file name that Windows would read as something
+is newer, `resume` goes on from the end of a shorter file, as the window's Resume. An FTP server
+that gives only LIST times gives them in its own time zone, so `newer` can be off by that zone's
+hours, for `get` and `plan put` alike. A folder or a link at the name is never replaced. A server's
+file name that Windows would read as something
 else (a device, a stream, `desktop.ini`, a shortcut) is skipped, never renamed. `--resume` goes on
 only with a part file its own record lists, proved to be that file and the same server file; on a
 USB stick formatted FAT or exFAT (no file identities) `get` works without it. A login the server
