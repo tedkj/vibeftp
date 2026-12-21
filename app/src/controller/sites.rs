@@ -90,6 +90,12 @@ impl App {
             Ok(l) => {
                 let mut st = self.st.borrow_mut();
                 st.sites = l.sites;
+                // The folders on screen that are not written yet are newer than the file's.
+                if let Some((id, r, l)) = st.touch_pending.clone()
+                    && let Some(s) = st.sites.iter_mut().find(|s| s.id == id)
+                {
+                    (s.last_remote, s.last_local) = (r, l);
+                }
                 st.sites_unreadable = l.unreadable;
                 let cur = st.site.as_ref().and_then(|c| st.sites.iter().find(|x| x.id == c.id).cloned());
                 if let Some(c) = cur {
@@ -185,8 +191,9 @@ impl App {
     /// must not make the old site current again).
     async fn save_bookmarks(self: &Rc<Self>, site: Site, what: &str) {
         let (session, id) = (self.st.borrow().session.clone(), site.id.clone());
-        match self.save_site(site, None).await {
+        match self.backend.site_bookmarks(id.clone(), site.bookmarks).await {
             Ok(saved) => {
+                self.reload_sites().await;
                 let same = {
                     let st = self.st.borrow();
                     st.session == session && st.site.as_ref().is_some_and(|s| s.id == id)
@@ -250,7 +257,13 @@ impl App {
 
     // ---------- the site manager ----------
 
-    pub fn open_site_manager(self: &Rc<Self>) {
+    /// The list is read again first: another window or VibeFTP-cli may have changed a site.
+    pub async fn open_site_manager(self: Rc<Self>) {
+        self.reload_sites().await;
+        // A second click while it was read: the form already open keeps what is typed in it.
+        if self.ui.upgrade().is_some_and(|u| u.get_sm_open()) {
+            return;
+        }
         let s = {
             let st = self.st.borrow();
             st.site.as_ref().filter(|s| !s.id.is_empty()).and_then(|c| st.sites.iter().find(|x| x.id == c.id).cloned()).or_else(|| st.sites.first().cloned())
@@ -606,8 +619,11 @@ impl App {
         if site.id.is_empty() || password.is_empty() {
             return site;
         }
-        match self.save_site(site.clone(), Some(password.to_string())).await {
-            Ok(_) => site.has_password = true,
+        match self.backend.site_secret(site.clone(), password.to_string()).await {
+            Ok(_) => {
+                site.has_password = true;
+                self.reload_sites().await;
+            }
             Err(e) => {
                 self.toast(format!("Could not save it in the keychain: {e}"), ToastKind::Error);
             }

@@ -358,11 +358,31 @@ pub async fn sites_read(state: &Core) -> Result<SiteList> {
 /// reverse) forgets it: a key's passphrase must never go to a server as a password. So
 /// does a switch from SFTP or FTPS to plain FTP: a password saved for an encrypted login is not
 /// sent in the clear unless it is typed again (`Site::keeps_secret_of`).
-pub async fn site_save(
-    state: &Core,
-    mut site: Site,
-    mut password: Option<String>,
-) -> Result<Site> {
+pub async fn site_save(state: &Core, site: Site, password: Option<String>) -> Result<Site> {
+    save_entry(state, site, password, false).await
+}
+
+/// The password typed at a connect, kept for `site`: only the secret and what the entry says about
+/// it change, everything else stays as it is stored now (another window or the command line may
+/// have changed it). A site that names another login by now does not get it.
+pub async fn site_secret(state: &Core, site: Site, password: String) -> Result<Site> {
+    save_entry(state, site, Some(password), true).await
+}
+
+/// A site's bookmarks, and nothing else in its entry as it is stored now.
+pub async fn site_bookmarks(state: &Core, id: String, bookmarks: Vec<crate::types::Bookmark>) -> Result<Site> {
+    with_store(state, move |store| {
+        let mut c = store.sites_for_change()?;
+        let Some(s) = c.sites.iter_mut().find(|s| s.id == id) else { return Err(c.missing(&id)) };
+        s.bookmarks = bookmarks;
+        let saved = s.clone();
+        store.save_sites(&c)?;
+        Ok(saved)
+    })
+    .await
+}
+
+async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, only_secret: bool) -> Result<Site> {
     let is_new = site.id.is_empty();
     if is_new {
         site.id = new_id("site", state);
@@ -394,6 +414,13 @@ pub async fn site_save(
         ))
     })
     .await?;
+    if only_secret && let Some(s) = &stored {
+        let login = |s: &Site| (s.wants_secret(), format!("{:?}", s.protocol), s.host.clone(), s.port, s.username.clone(), s.key_path.clone());
+        if login(s) != login(&site) {
+            return Err(AppError::Msg("the site was changed meanwhile".into()));
+        }
+        site = s.clone();
+    }
     site.id = id;
     // The secret kept as it is only while it still means what it was saved as, and a
     // password given only to an encrypted channel never goes out over plain FTP.
@@ -437,6 +464,9 @@ pub async fn site_save(
     let saved = with_store(state, move |store| {
         let mut c = store.sites_for_change()?;
         let mut saving = saving;
+        if only_secret && let Some(now) = c.sites.iter().find(|s| s.id == saving.id) {
+            saving = Site { has_password: saving.has_password, secret_for: saving.secret_for, ..now.clone() };
+        }
         // A changed secret is a change of the login that no other field shows: counted in the
         // entry, so a reader of sites.json (the command line's cool-down) can tell. The count is
         // the stored entry's, as it is now, never the caller's: a window that has not reloaded

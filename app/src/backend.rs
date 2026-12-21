@@ -10,7 +10,7 @@ use vibeftp_core::error::{AppError, Result};
 use vibeftp_core::identity::LocalId;
 use vibeftp_core::ops;
 use vibeftp_core::protocol::Looks;
-use vibeftp_core::types::{Action, ConnectResult, EditChanged, Entry, Kept, PinnedBefore, Policy, Site, SiteList};
+use vibeftp_core::types::{Action, Bookmark, ConnectResult, EditChanged, Entry, Kept, PinnedBefore, Policy, Site, SiteList};
 use vibeftp_core::Core;
 use crate::prefs::{Prefs, Store};
 use crate::updater::{Found, Offer, Ready, Updater};
@@ -39,6 +39,9 @@ pub trait Backend {
 
     // ---- sites ----
     fn site_save(&self, site: Site, password: Option<String>) -> Fut<Site>;
+    /// Only the site's secret, or only its bookmarks: the rest of its entry stays as stored now.
+    fn site_secret(&self, site: Site, password: String) -> Fut<Site>;
+    fn site_bookmarks(&self, id: String, bookmarks: Vec<Bookmark>) -> Fut<Site>;
     fn site_delete(&self, id: String) -> Fut<()>;
 
     // ---- file operations ----
@@ -193,6 +196,12 @@ impl Backend for CoreBackend {
     }
     fn site_save(&self, site: Site, password: Option<String>) -> Fut<Site> {
         self.run(move |c| Box::pin(async move { ops::site_save(&c, site, password).await }))
+    }
+    fn site_secret(&self, site: Site, password: String) -> Fut<Site> {
+        self.run(move |c| Box::pin(async move { ops::site_secret(&c, site, password).await }))
+    }
+    fn site_bookmarks(&self, id: String, bookmarks: Vec<Bookmark>) -> Fut<Site> {
+        self.run(move |c| Box::pin(async move { ops::site_bookmarks(&c, id, bookmarks).await }))
     }
     fn site_delete(&self, id: String) -> Fut<()> {
         self.run(move |c| Box::pin(async move { ops::site_delete(&c, id).await }))

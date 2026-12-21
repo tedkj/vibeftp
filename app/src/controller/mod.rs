@@ -1066,6 +1066,14 @@ impl App {
             if self.connected() {
                 self.clone().disconnect().await;
             }
+            // The site as it is saved now: another window or VibeFTP-cli may have changed it since
+            // this window read the list, and its password is read by its id. Gone meanwhile: as given.
+            if !site.id.is_empty() {
+                self.reload_sites().await;
+                if let Some(s) = self.st.borrow().sites.iter().find(|s| s.id == site.id) {
+                    site = s.clone();
+                }
+            }
             // Cancelled (or another site picked) during the old session's hang-up: no prompt,
             // no keychain write, no dial for this attempt.
             if !current(&self) {
@@ -1369,7 +1377,7 @@ impl App {
             });
         } else {
             let pick = self.ui.upgrade().map(|u| u.get_site_index()).unwrap_or(-1);
-            if pick >= 0 { self.site_picked(pick) } else { self.open_site_manager() }
+            if pick >= 0 { self.site_picked(pick) } else { self.go(|a| a.open_site_manager()) }
         }
     }
 
@@ -2253,7 +2261,7 @@ impl App {
         let a = self.clone();
         ui.on_connect_clicked(move || a.connect_clicked());
         let a = self.clone();
-        ui.on_open_sites(move || a.open_site_manager());
+        ui.on_open_sites(move || a.go(|a| a.open_site_manager()));
         let a = self.clone();
         ui.on_theme_toggled(move || {
             let Some(ui) = a.ui.upgrade() else { return };
