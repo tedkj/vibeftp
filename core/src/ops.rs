@@ -49,11 +49,60 @@ pub struct Core {
     keys: Mutex<HashMap<String, Arc<crate::protocol::sftp::KeyText>>>,
 }
 
-/// (length, modified ms) of a local file.
-type Sig = (u64, u64);
+/// (length, modified ms) of a local file: what the watcher polls.
+type Stamp = (u64, u64);
+
+fn stamp_of(p: &Path) -> Option<Stamp> {
+    std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().map(millis).unwrap_or(0)))
+}
+
+/// An edit copy's signature: its stamp and what it holds. The stamp alone misses a second save
+/// of the same length inside one tick of the modified time (two seconds on FAT, where a portable
+/// copy keeps its edit copies), and the same comparison decides whether a copy may be deleted.
+type Sig = (u64, u64, Content);
+
+/// Copies over this size are not read for their signature: the stamp alone decides, so a big
+/// file never makes stopping, a disconnect or closing slow.
+const HASH_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// What an edit copy holds, as its signature compares it.
+#[derive(Clone, Copy, Debug)]
+enum Content {
+    /// SHA-256 of the bytes.
+    Hash([u8; 32]),
+    /// Over `HASH_LIMIT`: not read.
+    Large,
+    /// Could not be read: equal to nothing, so such a copy always counts as holding unsent edits.
+    Unread,
+}
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Content) -> bool {
+        match (self, other) {
+            (Content::Hash(a), Content::Hash(b)) => a == b,
+            (Content::Large, Content::Large) => true,
+            _ => false,
+        }
+    }
+}
 
 fn sig_of(p: &Path) -> Option<Sig> {
-    std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().map(millis).unwrap_or(0)))
+    let (len, ms) = stamp_of(p)?;
+    if len > HASH_LIMIT {
+        return Some((len, ms, Content::Large));
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(p).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, HASH_LIMIT + 1), &mut bytes));
+    let content = match read {
+        Ok(_) if bytes.len() as u64 <= HASH_LIMIT => {
+            let mut h = [0u8; 32];
+            h.copy_from_slice(&russh::keys::HashAlg::Sha256.digest(&bytes));
+            Content::Hash(h)
+        }
+        Ok(_) => Content::Large,
+        Err(_) => Content::Unread,
+    };
+    Some((len, ms, content))
 }
 
 struct EditCopy {
@@ -119,7 +168,7 @@ struct Watch {
 
 struct WatchState {
     /// What the watcher last announced, or found when it started.
-    last: Option<Sig>,
+    last: Option<Stamp>,
     stopped: bool,
 }
 
@@ -133,7 +182,7 @@ impl Watch {
             st.last
         };
         self.handle.abort();
-        sig_of(&self.local).is_some_and(|now| Some(now) != last)
+        stamp_of(&self.local).is_some_and(|now| Some(now) != last)
     }
 }
 
@@ -2444,12 +2493,12 @@ fn spawn_watcher(
     watch_local: PathBuf,
     watch_name: String,
 ) -> Watch {
-    let state = Arc::new(Mutex::new(WatchState { last: sig_of(&watch_local), stopped: false }));
+    let state = Arc::new(Mutex::new(WatchState { last: stamp_of(&watch_local), stopped: false }));
     let shared = state.clone();
     let local = watch_local.clone();
     let handle = tokio::spawn(async move {
         let sig = |m: &std::fs::Metadata| (m.len(), m.modified().map(millis).unwrap_or(0));
-        let mut pending: Option<Sig> = None;
+        let mut pending: Option<Stamp> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let now = match tokio::fs::metadata(&watch_local).await {
