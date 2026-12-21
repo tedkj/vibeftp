@@ -62,7 +62,7 @@ fn stamp_of(p: &Path) -> Option<Stamp> {
 type Sig = (u64, u64, Content);
 
 /// Copies over this size are not read for their signature, so a big file never makes stopping,
-/// a disconnect or closing slow; such a copy is never taken for sent (`Content::Unproven`). 64 MB
+/// a disconnect or closing slow; such a copy goes by its stamp alone (`Content::Big`). 64 MB
 /// is well above the 25 MB from which the window asks before it opens a file, and is read in
 /// pieces, never whole into memory: from the disk cache, where a copy just saved or downloaded
 /// is, that is a fraction of a second; from a slow USB stick a few seconds at worst.
@@ -73,10 +73,15 @@ const HASH_LIMIT: u64 = 64 * 1024 * 1024;
 enum Content {
     /// SHA-256 of the bytes.
     Hash([u8; 32]),
-    /// Over `HASH_LIMIT`, not read; or, in the record of a save, a copy that read differently once
-    /// its upload had landed than before it opened (what went up is not known). Equal to nothing,
-    /// and a record holding it never falls back to the stamp, so such a copy is never taken for
-    /// sent (not read is not proven): it is named as unsent and kept.
+    /// Over `HASH_LIMIT`, not read: equal to itself, so the length and the modified time alone
+    /// decide, as they did for every copy before contents were compared. A copy that size,
+    /// corrected to the same length within one step of the modified time, is taken for sent: a
+    /// known limit, the price of never reading such a file at a stop, a disconnect or a quit.
+    Big,
+    /// In the record of a save only: a copy that read differently once its upload had landed than
+    /// before it opened (what went up is not known). Equal to nothing, and a record holding it
+    /// never falls back to the stamp, so such a copy is never taken for sent: it is named as
+    /// unsent and kept.
     Unproven,
     /// Could not be read: equal to nothing, so such a copy counts as holding unsent edits unless
     /// a program holds it and its stamp is unchanged, or the record has no content either and
@@ -88,6 +93,7 @@ impl PartialEq for Content {
     fn eq(&self, other: &Content) -> bool {
         match (self, other) {
             (Content::Hash(a), Content::Hash(b)) => a == b,
+            (Content::Big, Content::Big) => true,
             _ => false,
         }
     }
@@ -96,13 +102,13 @@ impl PartialEq for Content {
 fn sig_of(p: &Path) -> Option<Sig> {
     let (len, ms) = stamp_of(p)?;
     if len > HASH_LIMIT {
-        return Some((len, ms, Content::Unproven));
+        return Some((len, ms, Content::Big));
     }
     Some((len, ms, content_of(p)))
 }
 
 /// SHA-256 of a copy's bytes, read in pieces. A copy that grew past `HASH_LIMIT` since its
-/// length was read is `Unproven`.
+/// length was read is `Big`: its next reading has another length, so it is not taken for sent.
 fn content_of(p: &Path) -> Content {
     use russh::keys::ssh_key::sha2::{Digest, Sha256};
     let Ok(mut f) = std::fs::File::open(p) else { return Content::Unread };
@@ -113,7 +119,7 @@ fn content_of(p: &Path) -> Content {
             Ok(n) => {
                 read += n as u64;
                 if read > HASH_LIMIT {
-                    return Content::Unproven;
+                    return Content::Big;
                 }
                 hash.update(&buf[..n]);
             }
