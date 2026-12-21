@@ -386,7 +386,7 @@ const STOP: Cmd = Cmd {
 };
 
 const RUNS: Cmd = Cmd {
-    result: "summary; runs [ { id, file, command, state, stale, summary } ]; runs_total; more; skipped (files that are not VibeFTP run files).",
+    result: "summary; runs [ { id, file, command, state, stale, summary } ]; runs_total; cut (true when the runs folder held more entries than one listing reads: runs_total is then only the runs among those read, at least that many); more; skipped (files that are not VibeFTP run files).",
     ..core::RUNS
 };
 

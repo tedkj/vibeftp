@@ -754,9 +754,20 @@ pub fn runs(limit: usize, svc: &Services) -> Result<J, Failure> {
         let summary = if run.ended.is_some() { d.summary_save_lost() } else { d.summary() };
         Some(obj! { "id" => id, "file" => core::lossy_os(shown_place(file, svc).as_os_str()).0, "command" => d.command, "state" => d.state.word(), "stale" => stale, "summary" => summary })
     })?;
-    let summary = match (listing.total, listing.rows.len()) {
-        (0, _) => "There are no runs.".to_string(),
-        (t, n) => format!("{t} run{}; the newest {n} listed, {going} of them going on.", if t == 1 { "" } else { "s" }),
+    Ok(runs_result(listing, going))
+}
+
+/// `runs`' result from the listing. A listing that was `cut` (the runs folder held more entries
+/// than one listing reads) saw only some of the runs: its total is at least that many, and the
+/// runs it did not read may be newer, so the summary claims neither "no runs" nor "the newest".
+pub(crate) fn runs_result(listing: cli_runs::Listing<J>, going: usize) -> J {
+    let (rows, total, skipped, more, cut) = (listing.rows, listing.total, listing.skipped, listing.more, listing.cut);
+    let s = if total == 1 { "" } else { "s" };
+    let summary = match (total, rows.len(), cut) {
+        (0, _, false) => "There are no runs.".to_string(),
+        (0, _, true) => "The runs folder holds more entries than one listing reads, and none of those read is a run.".to_string(),
+        (t, n, false) => format!("{t} run{s}; the newest {n} listed, {going} of them going on."),
+        (t, n, true) => format!("At least {t} run{s}; the runs folder holds more entries than one listing reads, so the {n} listed may not be the newest, {going} of them going on."),
     };
-    Ok(J::result(summary, vec![("runs", J::Arr(listing.rows)), ("runs_total", J::from(listing.total)), ("more", J::from(listing.more)), ("skipped", J::from(listing.skipped))]))
+    J::result(summary, vec![("runs", J::Arr(rows)), ("runs_total", J::from(total)), ("cut", J::from(cut)), ("more", J::from(more)), ("skipped", J::from(skipped))])
 }
