@@ -72,7 +72,8 @@ enum Content {
     Hash([u8; 32]),
     /// Over `HASH_LIMIT`: not read.
     Large,
-    /// Could not be read: equal to nothing, so such a copy always counts as holding unsent edits.
+    /// Could not be read: equal to nothing, so such a copy counts as holding unsent edits unless
+    /// a program holds it and its stamp is unchanged (`unsent`).
     Unread,
 }
 
@@ -103,6 +104,22 @@ fn sig_of(p: &Path) -> Option<Sig> {
         Err(_) => Content::Unread,
     };
     Some((len, ms, content))
+}
+
+/// Whether an edit copy, `now` as `sig_of` just read it, holds edits the server never got
+/// (`sent`: what it got). A copy that cannot be read because a program holds it (an editor that
+/// shares no read access) is judged by its stamp alone: unchanged, it is busy, not unsent, so it
+/// stays listed without a word and goes once it is let go. Unreadable with nothing holding it,
+/// it counts as unsent.
+fn unsent(p: &Path, now: Option<Sig>, sent: Option<Sig>) -> bool {
+    if now == sent {
+        return false;
+    }
+    let busy = match (now, sent) {
+        (Some((len, ms, Content::Unread)), Some((was_len, was_ms, _))) => (len, ms) == (was_len, was_ms) && held(p),
+        _ => false,
+    };
+    !busy
 }
 
 struct EditCopy {
@@ -662,7 +679,7 @@ fn sweep_copies(state: &Core, session: Option<&str>) -> Vec<EditChanged> {
         }
         let p = Path::new(local);
         match sig_of(p) {
-            Some(now) if Some(now) != c.sig => {
+            Some(now) if unsent(p, Some(now), c.sig) => {
                 log::warn!(target: "vibeftp", "Edit copy {local} has changes the server never got; it stays there");
                 // Kept for good: the week-old sweep must not take what the toast says is kept.
                 if let (Some(dir), Some(file)) = (p.parent(), p.file_name()) {
@@ -708,7 +725,7 @@ pub fn unsent_copies(state: &Core) -> Vec<String> {
     let copies = state.copies.lock().unwrap();
     let mut names: Vec<String> = copies
         .iter()
-        .filter(|(local, c)| sig_of(Path::new(local)).is_some_and(|now| Some(now) != c.sig))
+        .filter(|(local, c)| sig_of(Path::new(local)).is_some_and(|now| unsent(Path::new(local), Some(now), c.sig)))
         .map(|(_, c)| split_remote(&c.remote).1)
         .collect();
     names.sort();
@@ -964,7 +981,7 @@ fn discard_copy(state: &Core, session: &str, local: &str) {
     let mut copies = state.copies.lock().unwrap();
     let Some(c) = copies.get(local) else { return };
     let p = Path::new(local);
-    if sig_of(p).is_some_and(|now| Some(now) != c.sig) {
+    if sig_of(p).is_some_and(|now| unsent(p, Some(now), c.sig)) {
         return;
     }
     // Left in the list when anything stays: the session's end names what stayed.
@@ -2363,7 +2380,7 @@ async fn edit_open_run(
     }
     // Bytes the server never got (a failed or cancelled save, edits after watching stopped)
     // are only replaced when the user said so.
-    let unsent = local.exists() && state.copies.lock().unwrap().get(&local_str).is_none_or(|c| c.sig != sig_of(local));
+    let unsent = local.exists() && state.copies.lock().unwrap().get(&local_str).is_none_or(|c| unsent(local, sig_of(local), c.sig));
     if unsent && !discard {
         if had_watcher.is_some() {
             rewatch();
