@@ -1356,6 +1356,18 @@ fn stopped() -> Failure {
     Failure::new("partial", "apply was asked to stop (stop), so it stopped before the next change; what is done is kept (plan again for the rest).").with_state("stopped")
 }
 
+/// A look at the server, or a kept copy's upload, that failed is no answer about row `path`, which
+/// stays open: the row's reason, why `what` (undo, recover) says so, and whether it goes on with the
+/// other rows (the server refused this one only).
+fn unanswered(e: &Fail, what: &str, path: &str, keep: &dyn Fn() -> bool) -> (&'static str, Failure, bool) {
+    match e {
+        _ if matches!(e, Fail::Stopped) || !keep() => ("stopped", halted(what), false),
+        Fail::App(a) if a.is_connection_error() => ("connection", Failure::new("partial", format!("The connection dropped, so {what} stopped; recover settles what is still open.")).with_detail(a.kind()), false),
+        Fail::App(a) => ("server_error", Failure::new("partial", format!("The server refused a step for {path}, so it stays open: recover tries it again (recover --abandon gives the batch up).")).with_detail(a.kind()), true),
+        _ => ("deadline", Failure::new("partial", format!("{what} did not finish within --max; recover settles what is still open (give it a longer --max).")).with_state("deadline"), false),
+    }
+}
+
 fn record_stop() -> Failure {
     Failure::new("io", "The batch record could not be written, so apply stopped before the next change.").with_state("record")
 }
@@ -1568,25 +1580,27 @@ fn keep_copy(job: &Job, path: &str, seen: &Seen, kept: &str) -> Option<String> {
 }
 
 /// The kept copy of item `k` put back over the server file (the window's overwrite), proved by its
-/// hash first.
-fn restore_kept(job: &Job, b: &Batch, k: usize) -> Result<(), ()> {
+/// hash first. Err(None): the kept copy itself is missing or damaged, nothing was sent; Err(Some):
+/// its upload began and failed, so the server file may be partly the old one.
+fn restore_kept(job: &Job, b: &Batch, k: usize) -> Result<(), Option<Fail>> {
     let i = &b.items[k];
     restore_kept_to(job, b, k, &i.path, false)
 }
 
 /// The kept copy of item `k` put at `target` (`fresh`: the name is free; never replaces).
-fn restore_kept_to(job: &Job, b: &Batch, k: usize, target: &str, fresh: bool) -> Result<(), ()> {
+fn restore_kept_to(job: &Job, b: &Batch, k: usize, target: &str, fresh: bool) -> Result<(), Option<Fail>> {
     let i = &b.items[k];
-    let f = own(job.svc, "kept").map_err(|_| ())?;
-    let mut file = guard::open_at(f.held(), OsStr::new(&i.kept)).map_err(|_| ())?;
+    let f = own(job.svc, "kept").map_err(|_| None)?;
+    let mut file = guard::open_at(f.held(), OsStr::new(&i.kept)).map_err(|_| None)?;
     if hash_file(&mut file, i.old_size).as_deref() != Some(i.old_hash.as_str()) {
-        return Err(());
+        return Err(None);
     }
     let (report, _mine, cancel, _over) = reporter(job);
-    job.engine.upload(target, file, fresh, cancel, report, job.deadline, job.keep).map_err(|_| ())?;
+    job.engine.upload(target, file, fresh, cancel, report, job.deadline, job.keep).map_err(Some)?;
     match job.engine.stat(target, job.deadline) {
         Ok(Some(e)) if e.size == i.old_size => Ok(()),
-        _ => Err(()),
+        Ok(_) => Err(Some(Fail::App(AppError::Msg("the file is not as long as what was sent".into())))),
+        Err(e) => Err(Some(e)),
     }
 }
 
@@ -1873,9 +1887,25 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
         }
         let dir = split_remote(&i.path).0;
         let temp_path = join_remote(&dir, &i.temp);
-        let st = |p: &str| engine.lstat(p, deadline).ok().flatten();
-        let temp = if i.temp.is_empty() { None } else { st(&temp_path).filter(|t| !t.is_dir && !t.is_link) };
-        let fin = st(&i.path);
+        // What the row's state asks about. A look that fails is not "nothing there": the row stays.
+        let st = |p: &str| engine.lstat(p, deadline);
+        let pending = i.state == "pending";
+        let by_temp = sweep(&i) || (matches!(i.state.as_str(), "uploading" | "uploaded") && !i.temp.is_empty());
+        let looks = || -> Result<_, Fail> {
+            let temp = if i.temp.is_empty() || pending { None } else { st(&temp_path)?.filter(|t| !t.is_dir && !t.is_link) };
+            let fin = if by_temp || pending { None } else { st(&i.path)? };
+            let to = if i.action == "rename" && !pending { st(&i.to)? } else { None };
+            Ok((temp, fin, to))
+        };
+        let (temp, fin, to) = match looks() {
+            Ok(l) => l,
+            Err(e) => {
+                let (_, why, on) = unanswered(&e, "recover", &i.path, &keep);
+                stop.get_or_insert(why);
+                if on { continue } else { break }
+            }
+        };
+        let mut cut: Option<Fail> = None;
         let ours_temp = |t: &Entry| t.size == i.size && t.modified == i.temp_mtime;
         let mut counts: Option<(u64, u64)> = None;
         let outcome: (&str, Option<&str>) = if sweep(&i) {
@@ -1908,12 +1938,12 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     Some(f) if !f.is_dir && f.size == i.old_size && f.modified == i.old_mtime => ("not_done", Some("unchanged")),
                     _ => match restore_kept(&job, &b, k) {
                         Ok(()) => ("not_done", Some("restored")),
-                        // Stopped inside the kept copy's upload: the row stays as it was.
-                        Err(()) if !keep() => {
-                            stop = Some(halted("recover"));
-                            break;
+                        // Cut inside the kept copy's upload: the row stays as it was.
+                        Err(Some(e)) => {
+                            cut = Some(e);
+                            ("replacing", None)
                         }
-                        Err(()) => ("left_alone", Some("kept_copy")),
+                        Err(None) => ("left_alone", Some("kept_copy")),
                     },
                 },
                 ("linking", _) => {
@@ -1923,7 +1953,11 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                         } else if f.size > RECOVER_PROVE_BYTES {
                             None
                         } else {
-                            remote_hash(engine, &i.path, f.size, svc, deadline).map(|h| h == i.hash)
+                            let hash = remote_hash(engine, &i.path, f.size, svc, deadline);
+                            if hash.is_none() {
+                                cut = st(&i.path).err();
+                            }
+                            hash.map(|h| h == i.hash)
                         }
                     });
                     match (temp, &fin, verdict) {
@@ -1973,13 +2007,17 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                         if write_placed(svc, &b, k) { ("done", None) } else { ("left_alone", Some("record")) }
                     }
                     Some(f) if f.is_dir && i.planned_items > 0 => {
-                        let left = count_tree(engine, &i.path, deadline).unwrap_or(i.planned_items);
+                        let left = count_tree(engine, &i.path, deadline);
+                        if left.is_none() {
+                            cut = st(&i.path).err();
+                        }
+                        let left = left.unwrap_or(i.planned_items);
                         counts = Some((i.planned_items, left));
                         if left < i.planned_items { ("not_done", Some("partly_deleted")) } else { ("not_done", Some("interrupted")) }
                     }
                     Some(_) => ("not_done", Some("interrupted")),
                 },
-                ("renaming", _) => match (&fin, st(&i.to)) {
+                ("renaming", _) => match (&fin, &to) {
                     (None, Some(_)) => {
                         if write_placed(svc, &b, k) { ("done", None) } else { ("left_alone", Some("record")) }
                     }
@@ -1994,20 +2032,25 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                 },
                 // An undo stopped inside a kept copy's upload (or killed there): the kept copy put
                 // back again, whole.
-                ("undoing", _) => match undo_settled(&i, fin.as_ref(), st(&i.to).as_ref()) {
-                    ("done", _) if matches!(i.action.as_str(), "replace" | "resume") && !i.kept.is_empty() && fin.as_ref().is_some_and(|f| !(f.size == i.final_size && f.modified == i.final_mtime)) => match restore_kept(&job, &b, k) {
+                ("undoing", _) => match undo_settled(&i, fin.as_ref(), to.as_ref()) {
+                    ("done", _) if matches!(i.action.as_str(), "replace" | "resume") && !i.kept.is_empty() && fin.as_ref().is_none_or(|f| !(f.size == i.final_size && f.modified == i.final_mtime)) => match restore_kept(&job, &b, k) {
                         Ok(()) => ("undone", Some("restored")),
-                        Err(()) if !keep() => {
-                            stop = Some(halted("recover"));
-                            break;
+                        Err(Some(e)) => {
+                            cut = Some(e);
+                            ("undoing", None)
                         }
-                        Err(()) => ("left_alone", Some("kept_copy")),
+                        Err(None) => ("left_alone", Some("kept_copy")),
                     },
                     settled => settled,
                 },
                 _ => ("left_alone", Some("unknown_state")),
             }
         };
+        if let Some(e) = cut {
+            let (_, why, on) = unanswered(&e, "recover", &i.path, &keep);
+            stop.get_or_insert(why);
+            if on { continue } else { break }
+        }
         set(&mut b, k, outcome.0, outcome.1);
         rows.push(obj! { "remote" => i.path.as_str(), "state" => outcome.0, "reason" => outcome.1, "planned_items" => counts.map(|c| c.0), "remaining_items" => counts.map(|c| c.1) });
     }
@@ -2199,7 +2242,7 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                 Some(e) => engine.remove(&i.path, e, deadline).map_err(|_| ()),
                 None => Err(()),
             },
-            "replace" | "resume" => restore_kept(&job, &b, k),
+            "replace" | "resume" => restore_kept(&job, &b, k).map_err(|_| ()),
             "mkdir" => match &now {
                 Some(e) => engine.delete(&i.path, true, e, deadline).map_err(|_| ()),
                 None => Err(()),

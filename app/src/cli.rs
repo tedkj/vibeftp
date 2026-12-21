@@ -343,7 +343,7 @@ const RECOVER: Cmd = Cmd {
         core::limit(1, 10_000, 200, "How many rows are listed."),
     ],
     examples: &["recover b0193b2c4d5e6f708192a", "recover b0193b2c4d5e6f708192a --abandon"],
-    result: "summary, batch, rows [ { remote, state, reason } ] (state done, not_done, exists, undone or left_alone), rows_total, more; with --abandon: state abandoned and temps [ the temporary names the batch may have left ].",
+    result: "summary, batch, rows [ { remote, state, reason } ] (state done, not_done, exists, undone or left_alone), rows_total, more. A row the server gave no answer for, or whose old file is not back yet, stays open and is not listed: the error (partial) says why, and another recover goes on with it; with --abandon: state abandoned and temps [ the temporary names the batch may have left ].",
     values: &[("state", &["done", "not_done", "exists", "undone", "left_alone"])],
     startable: true,
     ends: true,
