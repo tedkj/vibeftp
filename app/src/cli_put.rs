@@ -2142,6 +2142,8 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
     let mut rows = Vec::new();
     let mut undone = 0usize;
     let mut stop = None;
+    // The first row the server refused half-way; the others still go on.
+    let mut refused = None;
     // Last change first: files before the folders made for them.
     for k in (0..b.items.len()).rev() {
         if b.items[k].state != "done" {
@@ -2150,7 +2152,8 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
         let i = b.items[k].clone();
         let mut row = |state: &str, reason: Option<&str>| rows.push(obj! { "remote" => i.path.as_str(), "action" => i.action.as_str(), "state" => state, "reason" => reason });
         if Instant::now() >= deadline {
-            stop = Some(Failure::new("partial", "undo did not finish within --max.").with_state("deadline"));
+            // An earlier cut's reason stays: it points to recover.
+            stop.get_or_insert_with(|| Failure::new("partial", "undo did not finish within --max.").with_state("deadline"));
             row("not_done", Some("deadline"));
             continue;
         }
@@ -2237,12 +2240,13 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
         }
         dev_pause("undo_before_remove");
         let mut replaced: Option<bool> = None;
+        let mut cut: Option<Fail> = None;
         let r = match i.action.as_str() {
             "put" => match &now {
                 Some(e) => engine.remove(&i.path, e, deadline).map_err(|_| ()),
                 None => Err(()),
             },
-            "replace" | "resume" => restore_kept(&job, &b, k).map_err(|_| ()),
+            "replace" | "resume" => restore_kept(&job, &b, k).map_err(|e| cut = e),
             "mkdir" => match &now {
                 Some(e) => engine.delete(&i.path, true, e, deadline).map_err(|_| ()),
                 None => Err(()),
@@ -2267,25 +2271,34 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                     _ => None,
                 });
             }
-            // Stopped inside a kept copy's upload: the server file may be partly the old one. The
-            // row stays `undoing` and the batch open, so recover puts the kept copy back.
-            Err(()) if matches!(i.action.as_str(), "replace" | "resume") && !keep() => {
-                row("not_done", Some("stopped"));
-                stop = Some(halted("undo"));
-            }
-            Err(()) => {
-                b.items[k].state = "done".into();
-                row("not_done", Some("changed"));
-            }
+            Err(()) => match cut {
+                // Cut inside a kept copy's upload: the server file may be partly the old one. The
+                // row stays `undoing` and the batch open, so recover puts the kept copy back.
+                Some(e) => {
+                    let (reason, why, on) = unanswered(&e, "undo", &i.path, &keep);
+                    row("not_done", Some(reason));
+                    if on {
+                        refused.get_or_insert(why);
+                    } else {
+                        stop = Some(why);
+                    }
+                }
+                None => {
+                    b.items[k].state = "done".into();
+                    row("not_done", Some("changed"));
+                }
+            },
         }
         if !write_batch(&batches, &b) {
             stop = Some(Failure::new("io", "The batch record could not be written; recover it.").with_state("record"));
             break;
         }
     }
-    if b.items.iter().all(|i| i.state != "done") && undone > 0 {
+    if b.items.iter().any(|i| OPEN_STATES.contains(&i.state.as_str())) {
+        b.state = "open".into();
+    } else if b.items.iter().all(|i| i.state != "done") && undone > 0 {
         b.state = "undone".into();
-    } else if b.state == "open" && !b.items.iter().any(|i| OPEN_STATES.contains(&i.state.as_str())) {
+    } else if b.state == "open" {
         b.state = "done".into();
     }
     let _ = write_batch(&batches, &b);
@@ -2294,7 +2307,7 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
     let summary = format!("Undid {undone} change{} of this batch; {not} left as they are.", if undone == 1 { "" } else { "s" });
     let mut r = J::result(summary, vec![("batch", J::from(b.id.as_str()))]);
     core::put_list(&mut r, call.parsed(), "rows", rows);
-    let error = stop.or_else(|| (not > 0).then(|| Failure::new("partial", "Some changes were not undone; the rows say why.")));
+    let error = stop.or(refused).or_else(|| (not > 0).then(|| Failure::new("partial", "Some changes were not undone; the rows say why.")));
     Ok(Outcome { result: Some(r), error })
 }
 

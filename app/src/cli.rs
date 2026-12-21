@@ -324,7 +324,7 @@ const UNDO: Cmd = Cmd {
         core::limit(1, 10_000, 200, "How many rows are listed."),
     ],
     examples: &["undo b0193b2c4d5e6f708192a"],
-    result: "summary, batch, rows [ { remote, state, reason } ] (state undone or not_done; reason changed, gone, needs_window, deadline, server_error), rows_total, more.",
+    result: "summary, batch, rows [ { remote, state, reason } ] (state undone or not_done; reason changed, gone, needs_window, deadline, stopped, connection, server_error), rows_total, more. An overwritten file whose old bytes went back only in part leaves the batch open: recover finishes it.",
     values: &[("state", &["undone", "not_done"])],
     startable: true,
     ends: true,
