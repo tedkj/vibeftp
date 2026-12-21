@@ -110,10 +110,15 @@ fn sig_of(p: &Path) -> Option<Sig> {
 /// (`sent`: what it got). A copy that cannot be read because a program holds it (an editor that
 /// shares no read access) is judged by its stamp alone: unchanged, it is busy, not unsent, so it
 /// stays listed without a word and goes once it is let go. Unreadable with nothing holding it,
-/// it counts as unsent.
+/// it counts as unsent. A record taken while a program held the copy has no content to compare
+/// (the upload may still have read it once let go), so the stamp alone decides, as it did before
+/// contents were compared.
 fn unsent(p: &Path, now: Option<Sig>, sent: Option<Sig>) -> bool {
     if now == sent {
         return false;
+    }
+    if let (Some((len, ms, _)), Some((was_len, was_ms, Content::Unread))) = (now, sent) {
+        return (len, ms) != (was_len, was_ms);
     }
     let busy = match (now, sent) {
         (Some((len, ms, Content::Unread)), Some((was_len, was_ms, _))) => (len, ms) == (was_len, was_ms) && held(p),
