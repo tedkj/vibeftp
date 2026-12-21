@@ -161,9 +161,12 @@ fn unsent(p: &Path, now: Option<Sig>, sent: Option<Sig>) -> bool {
 /// the same once the upload has landed (`after`). The transfer opens the copy later than that
 /// first reading, so a save made in between (same length, same modified time on FAT) is what
 /// went up; when the readings differ, what the server got is not known, and the record says so.
-/// A first reading taken while a program held the copy keeps its own rule (`unsent`).
+/// A first reading taken while a program held the copy keeps its own rule (`unsent`), and so does
+/// a second one: a program that took the copy without sharing read once it went up, its length
+/// and time unchanged, is no disagreement, so the first reading stands.
 fn edit_sent(before: Sig, after: Option<Sig>) -> Sig {
-    if Some(before) == after || matches!(before.2, Content::Unread) {
+    let held_after = matches!(after, Some((len, ms, Content::Unread)) if (len, ms) == (before.0, before.1));
+    if Some(before) == after || matches!(before.2, Content::Unread) || held_after {
         before
     } else {
         (before.0, before.1, Content::Unproven)
