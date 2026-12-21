@@ -218,12 +218,12 @@ pub fn data_root_is_link(dir: &Path) -> bool {
 
 /// The link `data_root_is_link` found: `<dir>\VibeFTP-data` itself, or `config` or `local` right
 /// under it (the window's store and its edit copies use plain paths there, so a link at either
-/// would carry its writes off just the same). None when all three are folders or missing.
+/// would carry its writes off just the same). None when all three are folders or missing. A folder
+/// OneDrive keeps carries a reparse point too, but one that leads nowhere else: std says symlink
+/// only for a symbolic link or a junction, so such a folder is the plain folder it looks like.
 pub fn data_link(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let data = dir.join(DATA);
-    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+    [data.clone(), data.join("config"), data.join("local")].into_iter().find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }
 
 /// The app's folders of a portable copy: `config` for sites, trusted servers and settings, `local`
