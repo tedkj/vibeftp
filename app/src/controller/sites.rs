@@ -73,6 +73,18 @@ fn protocol_of(i: i32) -> Protocol {
     }
 }
 
+/// The connected site as it is saved now, but at the address its session is on: the bar never
+/// names a server the files on screen are not from.
+pub(crate) fn connected_as(saved: &Site, dialled: &Site) -> Site {
+    Site {
+        protocol: dialled.protocol.clone(),
+        host: dialled.host.clone(),
+        port: dialled.port,
+        username: dialled.username.clone(),
+        ..saved.clone()
+    }
+}
+
 /// The site manager's form, as the controller keeps it.
 #[derive(Default)]
 pub struct Form {
@@ -97,7 +109,7 @@ impl App {
                     (s.last_remote, s.last_local) = (r, l);
                 }
                 st.sites_unreadable = l.unreadable;
-                let cur = st.site.as_ref().and_then(|c| st.sites.iter().find(|x| x.id == c.id).cloned());
+                let cur = st.site.as_ref().and_then(|c| st.sites.iter().find(|x| x.id == c.id).map(|x| connected_as(x, c)));
                 if let Some(c) = cur {
                     st.site = Some(c);
                 }
@@ -199,7 +211,9 @@ impl App {
                     st.session == session && st.site.as_ref().is_some_and(|s| s.id == id)
                 };
                 if same {
-                    self.st.borrow_mut().site = Some(saved);
+                    if let Some(s) = self.st.borrow_mut().site.as_mut() {
+                        s.bookmarks = saved.bookmarks;
+                    }
                     self.push_bookmarks();
                 }
             }

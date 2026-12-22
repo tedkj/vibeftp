@@ -1117,7 +1117,7 @@ impl App {
             {
                 let mut st = self.st.borrow_mut();
                 st.session = Some(r.session.clone());
-                st.site = Some(st.sites.iter().find(|s| s.id == site.id).cloned().unwrap_or_else(|| site.clone()));
+                st.site = Some(st.sites.iter().find(|s| s.id == site.id).map_or_else(|| site.clone(), |s| sites::connected_as(s, &site)));
                 st.parallel = r.parallel.max(1);
                 st.connections = 1;
                 st.busy = 0;
