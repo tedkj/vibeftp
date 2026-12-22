@@ -1774,7 +1774,7 @@ fn put_linked(b: &mut Batch, k: usize, file: std::fs::File, planned: &(String, u
         // The reply was lost, or the name shows other facts: proved only by a re-download's hash.
         _ => {
             let proved = match &final_now {
-                Ok(Some(f)) if plain(f) && f.size == b.items[k].size && f.size <= job.max_bytes => remote_hash(engine, &final_path, f.size, job.svc, deadline).as_deref() == Some(b.items[k].hash.as_str()),
+                Ok(Some(f)) if plain(f) && f.size == b.items[k].size && f.size <= job.max_bytes => remote_hash(engine, &final_path, f.size, job.svc, deadline).ok().flatten().as_deref() == Some(b.items[k].hash.as_str()),
                 _ => false,
             };
             if proved && let Ok(Some(f)) = &final_now {
@@ -1953,7 +1953,7 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                         } else if f.size > RECOVER_PROVE_BYTES {
                             None
                         } else {
-                            let hash = remote_hash(engine, &i.path, f.size, svc, deadline);
+                            let hash = remote_hash(engine, &i.path, f.size, svc, deadline).ok().flatten();
                             if hash.is_none() {
                                 cut = st(&i.path).err();
                             }
@@ -2094,14 +2094,15 @@ pub(crate) fn undo(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &S
 }
 
 /// SHA-256 of the remote file as it is now: downloaded into a part file of the own folder (made new
-/// by its handle), read back in parts, then deleted. None when it could not be.
-fn remote_hash(engine: &dyn Engine, path: &str, size: u64, svc: &Services, deadline: Instant) -> Option<String> {
-    let f = own(svc, "proof").ok()?;
+/// by its handle), read back in parts, then deleted. Err when the download failed; None when it
+/// could not be hashed here, or was not `size` long.
+fn remote_hash(engine: &dyn Engine, path: &str, size: u64, svc: &Services, deadline: Instant) -> Result<Option<String>, Fail> {
+    let Ok(f) = own(svc, "proof") else { return Ok(None) };
     let name = format!("{}.part", random_hex());
-    let file = guard::create_new_at(f.held(), OsStr::new(&name)).ok()?;
+    let Ok(file) = guard::create_new_at(f.held(), OsStr::new(&name)) else { return Ok(None) };
     let cancel = Arc::new(AtomicBool::new(false));
     let got = engine.download(path, file, 0, Some(size), None, cancel, Arc::new(|_| {}), deadline, &|| true);
-    let mut h = Sha256::new()?;
+    let Some(mut h) = Sha256::new() else { return Ok(None) };
     let mut ok = got.is_ok();
     let mut at = 0u64;
     let mut seen = None;
@@ -2119,7 +2120,8 @@ fn remote_hash(engine: &dyn Engine, path: &str, size: u64, svc: &Services, deadl
         }
     }
     let _ = guard::delete_at(f.held(), OsStr::new(&name));
-    if ok && at == size { h.finish() } else { None }
+    got?;
+    Ok(if ok && at == size { h.finish() } else { None })
 }
 
 fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
@@ -2191,10 +2193,14 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                 Some(e) if !e.is_dir && !e.is_link && e.size == i.final_size && e.modified == i.final_mtime && e.size == p.size => {
                     if e.size > max_bytes {
                         Err("needs_window")
-                    } else if remote_hash(engine, &i.path, e.size, svc, deadline).as_deref() == Some(p.hash.as_str()) {
-                        Ok(())
                     } else {
-                        Err("changed")
+                        match remote_hash(engine, &i.path, e.size, svc, deadline) {
+                            Ok(Some(h)) if h == p.hash => Ok(()),
+                            // Cut inside the download: nothing is known about the file.
+                            Err(Fail::Deadline) => Err("deadline"),
+                            Err(Fail::App(a)) if a.is_connection_error() => Err("connection"),
+                            _ => Err("changed"),
+                        }
                     }
                 }
                 None => Err("gone"),
@@ -2223,6 +2229,11 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
         };
         if let Err(w) = as_left {
             row("not_done", Some(w));
+            match w {
+                "deadline" => stop = Some(Failure::new("partial", "undo did not finish within --max (give it a longer --max).").with_state("deadline")),
+                "connection" => stop = Some(Failure::new("partial", "The connection dropped, so undo stopped.")),
+                _ => {}
+            }
             continue;
         }
         if matches!(i.action.as_str(), "replace" | "resume") && (i.kept.is_empty() || p.kept_hash != i.old_hash) {
