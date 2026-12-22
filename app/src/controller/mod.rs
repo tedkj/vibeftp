@@ -1071,6 +1071,11 @@ impl App {
             if !site.id.is_empty() {
                 self.reload_sites().await;
                 if let Some(s) = self.st.borrow().sites.iter().find(|s| s.id == site.id) {
+                    // What was typed for another server or login (the site was changed while a
+                    // question stood open) never goes to this one: it is asked for again.
+                    if !s.same_login(&site) {
+                        password = None;
+                    }
                     site = s.clone();
                 }
             }

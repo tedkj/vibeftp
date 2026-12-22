@@ -415,8 +415,7 @@ async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, 
     })
     .await?;
     if only_secret && let Some(s) = &stored {
-        let login = |s: &Site| (s.wants_secret(), format!("{:?}", s.protocol), s.host.clone(), s.port, s.username.clone(), s.key_path.clone());
-        if login(s) != login(&site) {
+        if !s.same_login(&site) {
             return Err(AppError::Msg("the site was changed meanwhile".into()));
         }
         site = s.clone();

@@ -93,6 +93,13 @@ impl Site {
         let unencrypted = self.protocol == Protocol::Ftp && before.protocol != Protocol::Ftp;
         before.stored_secret() == self.wants_secret() && !unencrypted
     }
+
+    /// Whether a secret typed for `other` would go to the same place, for the same user and as
+    /// the same kind of secret with this site.
+    pub fn same_login(&self, other: &Site) -> bool {
+        let login = |s: &Site| (s.wants_secret(), s.protocol.clone(), s.host.clone(), s.port, s.username.clone(), s.key_path.clone());
+        login(self) == login(other)
+    }
 }
 
 /// The site's own field for what scripts and AI agents may do with it through VibeFTP-cli.exe,
