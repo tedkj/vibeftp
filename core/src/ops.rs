@@ -1104,7 +1104,7 @@ pub fn sweep_old_copies(state: &Core) {
 }
 
 /// The sweep, on its roots. It walks real folders only: a root, host or session folder that is
-/// a link, a junction or any other reparse point is passed over, never entered and never
+/// a link or a junction is passed over, never entered and never
 /// removed, so a link planted there cannot point the sweep at folders elsewhere (SP3). `whole`:
 /// a week-old session folder goes with everything in it (the old versions' root); otherwise
 /// copy by copy (`sweep_old_session`).
@@ -1212,16 +1212,9 @@ fn sweep_old_session(dir: &Path) {
     remove_session_dir(dir, None);
 }
 
-/// A folder that is not a link, a junction or any other reparse point.
+/// A folder that is not a link or a junction. One that OneDrive has marked as its own leads nowhere
+/// else, so it is a plain folder.
 fn plain_dir(m: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
     m.is_dir() && !m.file_type().is_symlink()
 }
 
