@@ -100,6 +100,13 @@ impl Site {
         let login = |s: &Site| (s.wants_secret(), s.protocol.clone(), s.host.clone(), s.port, s.username.clone(), s.key_path.clone());
         login(self) == login(other)
     }
+
+    /// Whether this entry still says what `other` does, but for what the window saves on its own
+    /// while a site is in use (the last folders and the bookmarks).
+    pub fn same_settings(&self, other: &Site) -> bool {
+        let settings = |s: &Site| serde_json::to_value(Site { bookmarks: Vec::new(), last_remote: String::new(), last_local: String::new(), ..s.clone() }).ok();
+        settings(self).is_some_and(|s| Some(s) == settings(other))
+    }
 }
 
 /// The site's own field for what scripts and AI agents may do with it through VibeFTP-cli.exe,

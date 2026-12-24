@@ -359,14 +359,22 @@ pub async fn sites_read(state: &Core) -> Result<SiteList> {
 /// does a switch from SFTP or FTPS to plain FTP: a password saved for an encrypted login is not
 /// sent in the clear unless it is typed again (`Site::keeps_secret_of`).
 pub async fn site_save(state: &Core, site: Site, password: Option<String>) -> Result<Site> {
-    save_entry(state, site, password, false).await
+    save_entry(state, site, password, false, None).await
+}
+
+/// A saved site edited by someone who does not see it change (the command line): saved as
+/// `site_save` does, but only over the entry the edit started from (`was`). One changed meanwhile
+/// (`Site::same_settings`) stays as it is, with `SiteChanged`: a copy read before the person closed
+/// the site to agents, or pointed it at another server, never puts the old entry back.
+pub async fn site_edit(state: &Core, was: Site, site: Site, password: Option<String>) -> Result<Site> {
+    save_entry(state, site, password, false, Some(was)).await
 }
 
 /// The password typed at a connect, kept for `site`: only the secret and what the entry says about
 /// it change, everything else stays as it is stored now (another window or the command line may
 /// have changed it). A site that names another login by now does not get it.
 pub async fn site_secret(state: &Core, site: Site, password: String) -> Result<Site> {
-    save_entry(state, site, Some(password), true).await
+    save_entry(state, site, Some(password), true, None).await
 }
 
 /// A site's bookmarks, and nothing else in its entry as it is stored now.
@@ -382,7 +390,7 @@ pub async fn site_bookmarks(state: &Core, id: String, bookmarks: Vec<crate::type
     .await
 }
 
-async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, only_secret: bool) -> Result<Site> {
+async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, only_secret: bool, was: Option<Site>) -> Result<Site> {
     let is_new = site.id.is_empty();
     if is_new {
         site.id = new_id("site", state);
@@ -414,6 +422,9 @@ async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, 
         ))
     })
     .await?;
+    if let (Some(was), Some(now)) = (&was, &stored) && !now.same_settings(was) {
+        return Err(AppError::SiteChanged);
+    }
     if only_secret && let Some(s) = &stored {
         if !s.same_login(&site) {
             return Err(AppError::Msg("the site was changed meanwhile".into()));
@@ -465,6 +476,13 @@ async fn save_entry(state: &Core, mut site: Site, mut password: Option<String>, 
         let mut saving = saving;
         if only_secret && let Some(now) = c.sites.iter().find(|s| s.id == saving.id) {
             saving = Site { has_password: saving.has_password, secret_for: saving.secret_for, ..now.clone() };
+        }
+        // An edit: looked at again, since the keychain step was outside the lock.
+        if let Some(was) = &was && let Some(now) = c.sites.iter().find(|s| s.id == saving.id) {
+            if !now.same_settings(was) {
+                return Err(AppError::SiteChanged);
+            }
+            saving = Site { bookmarks: now.bookmarks.clone(), last_remote: now.last_remote.clone(), last_local: now.last_local.clone(), ..saving };
         }
         // A changed secret is a change of the login that no other field shows: counted in the
         // entry, so a reader of sites.json (the command line's cool-down) can tell. The count is

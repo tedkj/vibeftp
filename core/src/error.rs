@@ -68,6 +68,10 @@ pub enum AppError {
     /// (`size`, `modified`: what the server says now). Nothing was written.
     #[error("{}: the file on the server changed since it was compared; nothing was written", crate::logger::masked(.name))]
     SourceChanged { name: String, size: Option<u64>, modified: u64 },
+    /// An edit of a saved site (`ops::site_edit`) found its entry changed since the edit read it:
+    /// nothing was saved.
+    #[error("The site was changed since it was read; nothing was saved")]
+    SiteChanged,
     /// A listing past the command line's memory budget (`Remote::list_bounded`; the window never
     /// asks for one): the folder.
     #[error("{}: the folder holds more than the command line takes at once", crate::logger::masked(.0))]
@@ -151,7 +155,7 @@ impl AppError {
             AppError::WrongPassphrase => "passphrase".into(),
             AppError::Cancelled => "cancelled".into(),
             AppError::NotConnected | AppError::Poisoned => "not_connected".into(),
-            AppError::SourceChanged { .. } => "changed".into(),
+            AppError::SourceChanged { .. } | AppError::SiteChanged => "changed".into(),
             AppError::NameTaken { .. } => "exists".into(),
             AppError::HostKeyChanged { .. } | AppError::HostKeyTypeChanged { .. } => "host_key_changed".into(),
             AppError::HostKeyUnknown { .. } => "host_key_unknown".into(),

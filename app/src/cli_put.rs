@@ -2361,6 +2361,7 @@ pub struct SiteArgs {
 /// Why a site could not be saved, in a true sentence per cause.
 fn save_failure(e: Fail) -> Failure {
     match e {
+        Fail::App(AppError::SiteChanged) => Failure::new("changed", "The site was changed (in VibeFTP's window or by another command) while this edit was under way, so nothing was saved. Look at the site again with sites, then repeat the edit if it is still wanted.").with_state("changed"),
         Fail::App(a) => {
             let kind = a.kind();
             let k = kind.to_lowercase();
@@ -2431,7 +2432,9 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
     } else {
         cli::pick(&saved.sites, a.site.as_deref().unwrap_or(""), "site")?.clone()
     };
-    // The entry as it is stored now (an edit's), for its cool-down.
+    // The entry as it is stored now (an edit's), for its cool-down, and for the save, which lands
+    // only while the entry is still this one: the wait for a password on standard input is as long
+    // as the caller likes, and the person may close the site to agents meanwhile.
     let stored = (a.what == "edit").then(|| s.clone());
     let before = (format!("{:?}", s.protocol), s.host.clone(), s.port, s.username.clone());
     if let Some(v) = field("--name") {
@@ -2494,7 +2497,7 @@ fn site_inner(a: SiteArgs, _call: &Call, svc: &Services) -> Result<Outcome<J>, F
         Some(was) => cli::hold_cooldown(svc, was, a.site.as_deref().unwrap_or(""))?,
         None => None,
     };
-    let kept = engine.site_save(s, password, deadline);
+    let kept = engine.site_save(s, stored, password, deadline);
     if let (Some(rest), Ok(_)) = (rest, &kept) {
         rest.saved();
     }
