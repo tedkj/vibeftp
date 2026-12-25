@@ -82,7 +82,7 @@ const RECHECK: Duration = Duration::from_secs(5);
 /// The most bytes `recover` downloads again to prove that a name holds what a batch sent.
 const RECOVER_PROVE_BYTES: u64 = 2 << 30;
 /// A row's steps that are not settled yet: the batch stays open for `recover`.
-const OPEN_STATES: [&str; 11] = ["uploading", "uploaded", "linking", "placed", "replacing", "making", "deleting", "renaming", "chmodding", "undoing", "restoring"];
+const OPEN_STATES: [&str; 12] = ["uploading", "uploaded", "linking", "placed", "replacing", "rolling_back", "making", "deleting", "renaming", "chmodding", "undoing", "restoring"];
 /// The part read and hashed at a time.
 const PART: usize = 4 << 20;
 const PERSON: guard::WalkRules = guard::WalkRules { junctions: true, placeholder_folders: false };
@@ -1873,10 +1873,11 @@ fn planned_prefix(plan: &PlanFile, i: &BatchItem, size: u64, protected: &guard::
 
 /// The kept copy proves what to send, not what is safe to replace. Check the live bytes against
 /// the upload or an interrupted restore. A missing name can be filled without replacing a file.
-fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: impl FnOnce(u64) -> Option<String>) -> Result<(&'static str, Option<&'static str>), Fail> {
+/// An error without a transfer failure means the rollback could not be journaled.
+fn recover_kept(job: &Job, b: &mut Batch, k: usize, now: Option<&Entry>, prefix: impl FnOnce(u64) -> Option<String>) -> Result<(&'static str, Option<&'static str>), Option<Fail>> {
     let i = &b.items[k];
     let target = if i.action == "rename" { &i.to } else { &i.path };
-    let applying = i.state == "replacing";
+    let applying = matches!(i.state.as_str(), "replacing" | "rolling_back");
     let settled = if applying { "not_done" } else { "undone" };
     let unproved = ("left_alone", Some("unproved"));
     if !applying && !read_placed(job.svc, b, k).is_some_and(|p| p.kept_hash == i.old_hash && p.hash == i.hash) {
@@ -1886,7 +1887,7 @@ fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: imp
         if f.is_dir || f.is_link || f.size > RECOVER_PROVE_BYTES || f.size > i.size.max(i.old_size) {
             return Ok(unproved);
         }
-        let Some(hash) = remote_hash(job.engine, target, f.size, job.svc, job.deadline)? else { return Ok(unproved) };
+        let Some(hash) = remote_hash(job.engine, target, f.size, job.svc, job.deadline).map_err(Some)? else { return Ok(unproved) };
         if f.size == i.old_size && hash == i.old_hash {
             return Ok((settled, Some(if applying { "unchanged" } else { "restored" })));
         }
@@ -1900,17 +1901,28 @@ fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: imp
             hash_file(&mut file, f.size)
         };
         let matches = sent || f.size > 0 && (
-            f.size < i.old_size && partial().as_ref() == Some(&hash)
+            i.state != "replacing" && f.size < i.old_size && partial().as_ref() == Some(&hash)
             || applying && f.size < i.size && prefix(f.size).as_ref() == Some(&hash)
         );
         if !matches {
             return Ok(unproved);
         }
     }
+    // A shorter edit of the previous version is not evidence of our upload.
+    // Only a rollback recorded before its first byte can leave a prefix of the backup.
+    if i.state == "replacing" {
+        set(b, k, "rolling_back", None);
+        if !write_batch(job.batches, b) {
+            set(b, k, "replacing", None);
+            return Err(None);
+        }
+    }
+    let i = &b.items[k];
+    let target = if i.action == "rename" { &i.to } else { &i.path };
     match restore_kept_to(job, b, k, target, now.is_none()) {
         Ok(()) => Ok((settled, Some("restored"))),
         Err(None) => Ok(("left_alone", Some("kept_copy"))),
-        Err(Some(e)) => Err(e),
+        Err(e @ Some(_)) => Err(e),
     }
 }
 
@@ -2007,11 +2019,18 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     Some(_) => ("left_alone", Some("unproved")),
                     None => ("not_done", Some("interrupted")),
                 },
-                ("replacing" | "undoing", _) if matches!(i.action.as_str(), "replace" | "resume") => {
-                    recover_kept(&job, &b, k, fin.as_ref(), |n| planned_prefix(&plan, &i, n, &call.world.protected)).unwrap_or_else(|e| {
-                        cut = Some(e);
-                        ("left_alone", None)
-                    })
+                ("replacing" | "rolling_back" | "undoing", _) if matches!(i.action.as_str(), "replace" | "resume") => {
+                    match recover_kept(&job, &mut b, k, fin.as_ref(), |n| planned_prefix(&plan, &i, n, &call.world.protected)) {
+                        Ok(outcome) => outcome,
+                        Err(Some(e)) => {
+                            cut = Some(e);
+                            ("left_alone", None)
+                        }
+                        Err(None) => {
+                            stop = Some(Failure::new("io", "The rollback could not be recorded, so recovery stopped before restoring the file.").with_state("record"));
+                            break;
+                        }
+                    }
                 }
                 ("linking", _) => {
                     let verdict = fin.as_ref().map(|f| {
@@ -2106,8 +2125,8 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                             stop = Some(e);
                             break;
                         }
-                        recover_kept(&job, &b, k, to.as_ref(), |_| None).unwrap_or_else(|e| {
-                            cut = Some(e);
+                        recover_kept(&job, &mut b, k, to.as_ref(), |_| None).unwrap_or_else(|e| {
+                            cut = e;
                             ("left_alone", None)
                         })
                     }
