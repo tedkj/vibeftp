@@ -848,13 +848,22 @@ fn derive_local(inputs: &[OsString], contents: bool, online: bool, svc: &Service
 
 /// The local walk already marked case twins. Keep just the first server match for each
 /// remaining name, so no folder's listing has to live through the rest of the walk.
-fn match_put_listing(entries: Vec<Entry>, wanted: Option<Vec<(usize, &str)>>, rows: &mut [PlanRow]) {
-    let Some(wanted) = wanted else { return };
+fn match_put_listing(entries: Vec<Entry>, wanted: Option<Vec<(usize, &str)>>, rows: &mut [PlanRow], mut stopped: impl FnMut() -> bool) -> Result<(), Failure> {
+    let Some(wanted) = wanted else { return Ok(()) };
     if entries.is_empty() {
-        return;
+        return Ok(());
     }
-    let mut names: HashMap<String, usize> = wanted.into_iter().map(|(i, name)| (name.to_lowercase(), i)).collect();
-    for e in entries {
+    let mut names = HashMap::with_capacity(wanted.len());
+    for (n, (i, name)) in wanted.into_iter().enumerate() {
+        if n.is_multiple_of(1024) && stopped() {
+            return Err(plan_stopped());
+        }
+        names.insert(name.to_lowercase(), i);
+    }
+    for (n, e) in entries.into_iter().enumerate() {
+        if n.is_multiple_of(1024) && stopped() {
+            return Err(plan_stopped());
+        }
         if let Some(i) = names.remove(&e.name.to_lowercase()) {
             rows[i].seen = Some(Seen::of(&e));
             if names.is_empty() {
@@ -862,6 +871,7 @@ fn match_put_listing(entries: Vec<Entry>, wanted: Option<Vec<(usize, &str)>>, ro
             }
         }
     }
+    Ok(())
 }
 
 /// Every remote rule of put, against the server now: per item its action and what the server had
@@ -870,13 +880,16 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
     let root = remote_folder(engine, folder, deadline)?;
     let mut children: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
     for (i, f) in found.iter().enumerate() {
+        if i.is_multiple_of(1024) && cli::run_stop() {
+            return Err(plan_stopped());
+        }
         if f.reason.is_none() {
             let (parent, name) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
             children.entry(parent).or_default().push((i, name));
         }
     }
     let mut rows = vec![PlanRow::default(); found.len()];
-    match_put_listing(root, children.remove(""), &mut rows);
+    match_put_listing(root, children.remove(""), &mut rows, cli::run_stop)?;
     let mut blocked = HashSet::new();
     for (i, f) in found.iter().enumerate() {
         if cli::run_stop() {
@@ -899,7 +912,7 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
             (Some(e), true) if e.is_dir && !e.is_link => {
                 let path = join_remote(folder, &f.rel);
                 let l = engine.list(&path, deadline).map_err(|e| cli::read_failure(e, "listing"))?;
-                match_put_listing(l, children.remove(f.rel.as_str()), &mut rows);
+                match_put_listing(l, children.remove(f.rel.as_str()), &mut rows, cli::run_stop)?;
                 "dir"
             }
             (Some(e), true) => {
