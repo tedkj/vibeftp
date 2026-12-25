@@ -82,7 +82,7 @@ const RECHECK: Duration = Duration::from_secs(5);
 /// The most bytes `recover` downloads again to prove that a name holds what a batch sent.
 const RECOVER_PROVE_BYTES: u64 = 2 << 30;
 /// A row's steps that are not settled yet: the batch stays open for `recover`.
-const OPEN_STATES: [&str; 10] = ["uploading", "uploaded", "linking", "placed", "replacing", "making", "deleting", "renaming", "chmodding", "undoing"];
+const OPEN_STATES: [&str; 11] = ["uploading", "uploaded", "linking", "placed", "replacing", "making", "deleting", "renaming", "chmodding", "undoing", "restoring"];
 /// The part read and hashed at a time.
 const PART: usize = 4 << 20;
 const PERSON: guard::WalkRules = guard::WalkRules { junctions: true, placeholder_folders: false };
@@ -1875,6 +1875,7 @@ fn planned_prefix(plan: &PlanFile, i: &BatchItem, size: u64, protected: &guard::
 /// the upload or an interrupted restore. A missing name can be filled without replacing a file.
 fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: impl FnOnce(u64) -> Option<String>) -> Result<(&'static str, Option<&'static str>), Fail> {
     let i = &b.items[k];
+    let target = if i.action == "rename" { &i.to } else { &i.path };
     let applying = i.state == "replacing";
     let settled = if applying { "not_done" } else { "undone" };
     let unproved = ("left_alone", Some("unproved"));
@@ -1885,7 +1886,7 @@ fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: imp
         if f.is_dir || f.is_link || f.size > RECOVER_PROVE_BYTES || f.size > i.size.max(i.old_size) {
             return Ok(unproved);
         }
-        let Some(hash) = remote_hash(job.engine, &i.path, f.size, job.svc, job.deadline)? else { return Ok(unproved) };
+        let Some(hash) = remote_hash(job.engine, target, f.size, job.svc, job.deadline)? else { return Ok(unproved) };
         if f.size == i.old_size && hash == i.old_hash {
             return Ok((settled, Some(if applying { "unchanged" } else { "restored" })));
         }
@@ -1906,11 +1907,21 @@ fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: imp
             return Ok(unproved);
         }
     }
-    match restore_kept_to(job, b, k, &i.path, now.is_none()) {
+    match restore_kept_to(job, b, k, target, now.is_none()) {
         Ok(()) => Ok((settled, Some("restored"))),
         Err(None) => Ok(("left_alone", Some("kept_copy"))),
         Err(Some(e)) => Err(e),
     }
+}
+
+/// The original name is back. Save that step before uploading the file it replaced.
+fn restoring_rename(b: &mut Batch, k: usize, job: &Job) -> Result<(), Failure> {
+    set(b, k, "restoring", None);
+    if !write_batch(job.batches, b) {
+        return Err(Failure::new("io", "The name is back but the batch record could not be written. Run recover to restore the other file.").with_state("record"));
+    }
+    dev_pause("undo_after_rename");
+    Ok(())
 }
 
 fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
@@ -2086,6 +2097,21 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     }
                     _ => ("not_done", Some("interrupted")),
                 },
+                // The reverse rename can also land just before its reply or record is lost.
+                ("undoing" | "restoring", _) if i.action == "rename" && i.to_seen.is_some() && !plan.no_keep && (i.state == "restoring" || fin.is_some()) => {
+                    if !fin.as_ref().is_some_and(|f| i.seen.as_ref().is_some_and(|s| s.still(f))) {
+                        ("left_alone", Some("unproved"))
+                    } else {
+                        if i.state == "undoing" && let Err(e) = restoring_rename(&mut b, k, &job) {
+                            stop = Some(e);
+                            break;
+                        }
+                        recover_kept(&job, &b, k, to.as_ref(), |_| None).unwrap_or_else(|e| {
+                            cut = Some(e);
+                            ("left_alone", None)
+                        })
+                    }
+                }
                 ("undoing", _) => undo_settled(&i, fin.as_ref(), to.as_ref()),
                 _ => ("left_alone", Some("unknown_state")),
             }
@@ -2099,6 +2125,9 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
         let mut row = obj! { "remote" => i.path.as_str(), "state" => outcome.0, "reason" => outcome.1, "planned_items" => counts.map(|c| c.0), "remaining_items" => counts.map(|c| c.1) };
         if outcome.0 == "left_alone" && !i.kept.is_empty() {
             row.set("kept", shown_of(&svc.paths.local_data.join("cli").join("kept").join(&i.kept)));
+            if i.action == "rename" {
+                stop.get_or_insert_with(|| Failure::new("partial", "The replaced file could not be restored. The row gives the path to the kept copy."));
+            }
         }
         rows.push(row);
     }
@@ -2283,7 +2312,8 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
             }
             continue;
         }
-        if matches!(i.action.as_str(), "replace" | "resume") && (i.kept.is_empty() || p.kept_hash != i.old_hash) {
+        let restore_rename = i.action == "rename" && !p.kept_hash.is_empty();
+        if (matches!(i.action.as_str(), "replace" | "resume") || restore_rename) && (i.kept.is_empty() || p.kept_hash != i.old_hash) {
             row("not_done", Some("damaged"));
             continue;
         }
@@ -2297,7 +2327,6 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
             break;
         }
         dev_pause("undo_before_remove");
-        let mut replaced: Option<bool> = None;
         let mut cut: Option<Fail> = None;
         let r = match i.action.as_str() {
             "put" => match &now {
@@ -2309,29 +2338,33 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                 Some(e) => engine.delete(&i.path, true, e, deadline).map_err(|_| ()),
                 None => Err(()),
             },
-            "rename" => engine.rename(&i.to, &i.path, None, deadline).map_err(|_| ()).map(|()| {
-                // The file the rename replaced, back under its name from the kept copy.
-                if !i.kept.is_empty() && p.kept_hash == i.old_hash {
-                    replaced = Some(restore_kept_to(&job, &b, k, &i.to, true).is_ok());
-                } else if i.to_seen.is_some() {
-                    replaced = Some(false);
+            "rename" => match engine.rename(&i.to, &i.path, None, deadline) {
+                Ok(()) if restore_rename => {
+                    if let Err(e) = restoring_rename(&mut b, k, &job) {
+                        stop = Some(e);
+                        row("not_done", Some("record"));
+                        break;
+                    }
+                    restore_kept_to(&job, &b, k, &i.to, true).map_err(|e| cut = e)
                 }
-            }),
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    if restore_rename && !matches!(&e, Fail::App(a) if !a.is_connection_error()) {
+                        cut = Some(e);
+                    }
+                    Err(())
+                }
+            },
             _ => engine.chmod(&i.path, p.mode_old.unwrap_or(0o644), deadline).map_err(|_| ()),
         };
         match r {
             Ok(()) => {
                 b.items[k].state = "undone".into();
                 undone += 1;
-                row("undone", match replaced {
-                    Some(false) if i.kept.is_empty() => Some("replaced_gone"),
-                    Some(false) => Some("replaced_not_restored"),
-                    _ => None,
-                });
+                row("undone", (i.action == "rename" && i.to_seen.is_some() && !restore_rename).then_some("replaced_gone"));
             }
             Err(()) => match cut {
-                // Cut inside a kept copy's upload: the server file may be partly the old one. The
-                // row stays `undoing` and the batch open, so recover puts the kept copy back.
+                // An interrupted step stays open until recover can check both names.
                 Some(e) => {
                     let (reason, why, on) = unanswered(&e, "undo", &i.path, &keep);
                     row("not_done", Some(reason));
@@ -2340,6 +2373,10 @@ fn undo_inner(id: &str, max: Duration, max_bytes: u64, call: &Call, svc: &Servic
                     } else {
                         stop = Some(why);
                     }
+                }
+                None if b.items[k].state == "restoring" => {
+                    row("not_done", Some("kept_copy"));
+                    stop = Some(Failure::new("partial", "The name is back but the kept copy could not be read. Run recover to check it."));
                 }
                 None => {
                     b.items[k].state = "done".into();
