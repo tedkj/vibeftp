@@ -901,16 +901,17 @@ impl App {
 
     /// Cancel one row without repainting anything.
     fn stop(&self, t: &TRef) {
-        let (active, id) = {
+        let active_id = {
             let mut tb = t.borrow_mut();
             tb.requeue = false; // a cancelled upload must not come back on its own
             tb.cancel_requested = true;
             if tb.status == Status::Queued {
                 tb.status = Status::Cancelled;
             }
-            (tb.status == Status::Active, tb.id.clone())
+            // Only the running transfers need an owned id for the backend.
+            (tb.status == Status::Active).then(|| tb.id.clone())
         };
-        if active {
+        if let Some(id) = active_id {
             self.backend.cancel_transfer(id);
         }
     }
