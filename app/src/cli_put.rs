@@ -846,50 +846,64 @@ fn derive_local(inputs: &[OsString], contents: bool, online: bool, svc: &Service
     Ok((absolute, found))
 }
 
+/// The local walk already marked case twins. Keep just the first server match for each
+/// remaining name, so no folder's listing has to live through the rest of the walk.
+fn match_put_listing(entries: Vec<Entry>, wanted: Option<Vec<(usize, &str)>>, rows: &mut [PlanRow]) {
+    let Some(wanted) = wanted else { return };
+    if entries.is_empty() {
+        return;
+    }
+    let mut names: HashMap<String, usize> = wanted.into_iter().map(|(i, name)| (name.to_lowercase(), i)).collect();
+    for e in entries {
+        if let Some(i) = names.remove(&e.name.to_lowercase()) {
+            rows[i].seen = Some(Seen::of(&e));
+            if names.is_empty() {
+                break;
+            }
+        }
+    }
+}
+
 /// Every remote rule of put, against the server now: per item its action and what the server had
 /// there. Folders before what is in them (the walk's order).
 fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exists: &str, deadline: Instant) -> Result<Vec<PlanRow>, Failure> {
     let root = remote_folder(engine, folder, deadline)?;
-    // The listing of each remote folder of the tree by its path below --to; None: it is to be made.
-    let mut listings: HashMap<String, Option<Vec<Entry>>> = HashMap::from([(String::new(), Some(root))]);
-    let mut blocked: HashSet<String> = HashSet::new();
-    let mut rows = Vec::new();
-    for f in found {
+    let mut children: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
+    for (i, f) in found.iter().enumerate() {
+        if f.reason.is_none() {
+            let (parent, name) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
+            children.entry(parent).or_default().push((i, name));
+        }
+    }
+    let mut rows = vec![PlanRow::default(); found.len()];
+    match_put_listing(root, children.remove(""), &mut rows);
+    let mut blocked = HashSet::new();
+    for (i, f) in found.iter().enumerate() {
         if cli::run_stop() {
             return Err(plan_stopped());
         }
-        let (parent, name) = match f.rel.rsplit_once('/') {
-            Some((p, n)) => (p.to_string(), n.to_string()),
-            None => (String::new(), f.rel.clone()),
-        };
+        let parent = f.rel.rsplit_once('/').map_or("", |(p, _)| p);
         let (id, size, mtime) = if f.is_dir { ("dir".to_string(), 0, 0) } else { f.facts.clone().unwrap_or_default() };
         let mut row = PlanRow { folder: f.folder.to_string_lossy().into_owned(), name: f.rel.clone(), id, size, mtime, ..PlanRow::default() };
-        if blocked.contains(&parent) || f.reason.is_some() {
+        if blocked.contains(parent) || f.reason.is_some() {
             row.action = f.reason.unwrap_or("in_way").to_string();
             if f.is_dir {
-                blocked.insert(f.rel.clone());
+                blocked.insert(f.rel.as_str());
             }
-            rows.push(row);
+            rows[i] = row;
             continue;
         }
-        let there = match listings.get(&parent) {
-            Some(Some(l)) => l.iter().find(|e| e.name == name || e.name.to_lowercase() == name.to_lowercase()).cloned(),
-            _ => None,
-        };
-        row.seen = there.as_ref().map(Seen::of);
-        let path = join_remote(folder, &f.rel);
-        row.action = match (&there, f.is_dir) {
-            (None, true) => {
-                listings.insert(f.rel.clone(), None);
-                "mkdir"
-            }
+        row.seen = rows[i].seen.take();
+        row.action = match (&row.seen, f.is_dir) {
+            (None, true) => "mkdir",
             (Some(e), true) if e.is_dir && !e.is_link => {
+                let path = join_remote(folder, &f.rel);
                 let l = engine.list(&path, deadline).map_err(|e| cli::read_failure(e, "listing"))?;
-                listings.insert(f.rel.clone(), Some(l));
+                match_put_listing(l, children.remove(f.rel.as_str()), &mut rows);
                 "dir"
             }
             (Some(e), true) => {
-                blocked.insert(f.rel.clone());
+                blocked.insert(f.rel.as_str());
                 if e.is_link { "link" } else { "in_way" }
             }
             (None, false) => "put",
@@ -898,7 +912,7 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
             // newer: only when the server gave a time and the local file's last write is later.
             (Some(e), false) if if_exists == "newer" => {
                 let local_ms = row.mtime.saturating_sub(116_444_736_000_000_000) / 10_000;
-                if e.modified != 0 && local_ms > e.modified { "replace" } else { "not_newer" }
+                if e.mtime != 0 && local_ms > e.mtime { "replace" } else { "not_newer" }
             }
             // resume, the window's Resume: a shorter server file goes on from its length (an
             // empty one is replaced whole, one as long or longer is left).
@@ -907,7 +921,7 @@ fn derive_put_remote(engine: &dyn Engine, folder: &str, found: &[Found], if_exis
             (Some(_), false) => "skip",
         }
         .to_string();
-        rows.push(row);
+        rows[i] = row;
     }
     Ok(rows)
 }
