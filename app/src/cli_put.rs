@@ -1552,8 +1552,11 @@ fn put_replace(b: &mut Batch, k: usize, file: std::fs::File, planned: &(String, 
                 Err(e) => failed(e, still),
                 Ok(()) => (if still { "server_error" } else { "changed" }, None),
             };
-            // The old bytes back over what the failed overwrite left, when the link still works.
-            let restored = halt.is_none() && restore_kept(job, b, k).is_ok();
+            // Even on a live connection another writer may have replaced the failed upload.
+            let restored = halt.is_none() && job.engine.lstat(&path, job.deadline).is_ok_and(|now| {
+                let prefix = |n| if still { hash_file(&mut file.try_clone().ok()?, n) } else { None };
+                matches!(recover_kept(job, b, k, now.as_ref(), prefix), Ok(("not_done", _)))
+            });
             if restored {
                 set(b, k, "not_done", Some(reason));
             } else {
@@ -1850,12 +1853,72 @@ fn abandon_inner(id: &str, call: &Call, svc: &Services) -> Result<Outcome<J>, Fa
     Ok(Outcome::ok(r))
 }
 
+/// A partial overwrite can be proved only while the planned source is still available and intact.
+fn planned_prefix(plan: &PlanFile, i: &BatchItem, size: u64, protected: &guard::Protected) -> Option<String> {
+    let row = plan.rows.iter().find(|r| row_path(plan, r) == i.path)?;
+    let folder = guard::check_path(Path::new(&row.folder), Path::new(""), &guard::NoPlaces).ok()?;
+    if protected.refuses(&folder).is_some() || guard::inside(&folder, protected.own()).unwrap_or(true) {
+        return None;
+    }
+    let walked = guard::walk(&folder, PERSON).ok()?;
+    if !walked.is_folder() {
+        return None;
+    }
+    let mut file = guard::open_at(walked.folder()?, OsStr::new(&split_remote(&i.path).1)).ok()?;
+    if local_facts(&file)? != (row.id.clone(), row.size, row.mtime) || hash_file(&mut file, row.size)? != i.hash {
+        return None;
+    }
+    hash_file(&mut file, size)
+}
+
+/// The kept copy proves what to send, not what is safe to replace. Check the live bytes against
+/// the upload or an interrupted restore. A missing name can be filled without replacing a file.
+fn recover_kept(job: &Job, b: &Batch, k: usize, now: Option<&Entry>, prefix: impl FnOnce(u64) -> Option<String>) -> Result<(&'static str, Option<&'static str>), Fail> {
+    let i = &b.items[k];
+    let applying = i.state == "replacing";
+    let settled = if applying { "not_done" } else { "undone" };
+    let unproved = ("left_alone", Some("unproved"));
+    if !applying && !read_placed(job.svc, b, k).is_some_and(|p| p.kept_hash == i.old_hash && p.hash == i.hash) {
+        return Ok(("left_alone", Some("damaged")));
+    }
+    if let Some(f) = now {
+        if f.is_dir || f.is_link || f.size > RECOVER_PROVE_BYTES || f.size > i.size.max(i.old_size) {
+            return Ok(unproved);
+        }
+        let Some(hash) = remote_hash(job.engine, &i.path, f.size, job.svc, job.deadline)? else { return Ok(unproved) };
+        if f.size == i.old_size && hash == i.old_hash {
+            return Ok((settled, Some(if applying { "unchanged" } else { "restored" })));
+        }
+        let sent = f.size == i.size && hash == i.hash;
+        if !applying && sent {
+            return Ok(("done", Some("undo_interrupted")));
+        }
+        let partial = || {
+            let kept = own(job.svc, "kept").ok()?;
+            let mut file = guard::open_at(kept.held(), OsStr::new(&i.kept)).ok()?;
+            hash_file(&mut file, f.size)
+        };
+        let matches = sent || f.size > 0 && (
+            f.size < i.old_size && partial().as_ref() == Some(&hash)
+            || applying && f.size < i.size && prefix(f.size).as_ref() == Some(&hash)
+        );
+        if !matches {
+            return Ok(unproved);
+        }
+    }
+    match restore_kept_to(job, b, k, &i.path, now.is_none()) {
+        Ok(()) => Ok((settled, Some("restored"))),
+        Err(None) => Ok(("left_alone", Some("kept_copy"))),
+        Err(Some(e)) => Err(e),
+    }
+}
+
 fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result<Outcome<J>, Failure> {
     let deadline = Instant::now() + max;
     cli::run_note("recovering", 0, 0, 0, 0);
     let batches = own(svc, "batches")?;
     let mut b = read_batch(&batches, id)?;
-    bound_plan(svc, &b)?;
+    let plan = bound_plan(svc, &b)?;
     let sweep = |i: &BatchItem| i.state == "left_alone" && !i.temp.is_empty();
     if b.state != "open" && (b.state == "abandoned" || !b.items.iter().any(sweep)) {
         let r = J::result("The batch is settled already; nothing to recover.", vec![("batch", J::from(b.id.as_str())), ("state", J::from(b.state.as_str()))]);
@@ -1933,19 +1996,12 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     Some(_) => ("left_alone", Some("unproved")),
                     None => ("not_done", Some("interrupted")),
                 },
-                ("replacing", _) => match &fin {
-                    // Killed before the overwrite began: the old file is as it was.
-                    Some(f) if !f.is_dir && f.size == i.old_size && f.modified == i.old_mtime => ("not_done", Some("unchanged")),
-                    _ => match restore_kept(&job, &b, k) {
-                        Ok(()) => ("not_done", Some("restored")),
-                        // Cut inside the kept copy's upload: the row stays as it was.
-                        Err(Some(e)) => {
-                            cut = Some(e);
-                            ("replacing", None)
-                        }
-                        Err(None) => ("left_alone", Some("kept_copy")),
-                    },
-                },
+                ("replacing" | "undoing", _) if matches!(i.action.as_str(), "replace" | "resume") => {
+                    recover_kept(&job, &b, k, fin.as_ref(), |n| planned_prefix(&plan, &i, n, &call.world.protected)).unwrap_or_else(|e| {
+                        cut = Some(e);
+                        ("left_alone", None)
+                    })
+                }
                 ("linking", _) => {
                     let verdict = fin.as_ref().map(|f| {
                         if f.is_dir || f.is_link || f.size != i.size {
@@ -2030,19 +2086,7 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
                     }
                     _ => ("not_done", Some("interrupted")),
                 },
-                // An undo stopped inside a kept copy's upload (or killed there): the kept copy put
-                // back again, whole.
-                ("undoing", _) => match undo_settled(&i, fin.as_ref(), to.as_ref()) {
-                    ("done", _) if matches!(i.action.as_str(), "replace" | "resume") && !i.kept.is_empty() && fin.as_ref().is_none_or(|f| !(f.size == i.final_size && f.modified == i.final_mtime)) => match restore_kept(&job, &b, k) {
-                        Ok(()) => ("undone", Some("restored")),
-                        Err(Some(e)) => {
-                            cut = Some(e);
-                            ("undoing", None)
-                        }
-                        Err(None) => ("left_alone", Some("kept_copy")),
-                    },
-                    settled => settled,
-                },
+                ("undoing", _) => undo_settled(&i, fin.as_ref(), to.as_ref()),
                 _ => ("left_alone", Some("unknown_state")),
             }
         };
@@ -2052,7 +2096,11 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
             if on { continue } else { break }
         }
         set(&mut b, k, outcome.0, outcome.1);
-        rows.push(obj! { "remote" => i.path.as_str(), "state" => outcome.0, "reason" => outcome.1, "planned_items" => counts.map(|c| c.0), "remaining_items" => counts.map(|c| c.1) });
+        let mut row = obj! { "remote" => i.path.as_str(), "state" => outcome.0, "reason" => outcome.1, "planned_items" => counts.map(|c| c.0), "remaining_items" => counts.map(|c| c.1) };
+        if outcome.0 == "left_alone" && !i.kept.is_empty() {
+            row.set("kept", shown_of(&svc.paths.local_data.join("cli").join("kept").join(&i.kept)));
+        }
+        rows.push(row);
     }
     // Stopped part-way: what is not settled stays open, for the next recover.
     b.state = if b.items.iter().any(|i| OPEN_STATES.contains(&i.state.as_str()) || i.state == "pending") {
@@ -2076,7 +2124,6 @@ fn recover_inner(id: &str, max: Duration, call: &Call, svc: &Services) -> Result
 fn undo_settled(i: &BatchItem, fin: Option<&Entry>, to: Option<&Entry>) -> (&'static str, Option<&'static str>) {
     let landed = match i.action.as_str() {
         "put" | "mkdir" => fin.is_none(),
-        "replace" | "resume" => fin.is_some_and(|f| f.size == i.old_size && !(f.size == i.final_size && f.modified == i.final_mtime)),
         "rename" => fin.is_some() && to.is_none(),
         "chmod" => fin.is_some_and(|f| f.mode.map(|m| m & 0o7777) == i.mode_old.map(|m| m & 0o7777)),
         _ => false,
