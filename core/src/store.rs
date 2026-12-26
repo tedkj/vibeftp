@@ -223,46 +223,46 @@ static MEMORY: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default
 /// take), nested on one thread as `locked` is.
 static MEMORY_TURN: Mutex<()> = Mutex::new(());
 
-fn in_memory<T>(dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            if let Some(i) = h.iter().rposition(|d| *d == self.0) {
+                h.remove(i);
+            }
+        });
+    }
+}
+
+// Keep lock setup separate from the many different transaction closures. The tuple
+// drops Held before the lock itself. A nested transaction borrows the outer lock.
+#[inline(never)]
+fn take_lock<L>(dir: &Path, acquire: fn(&Path) -> Result<L>) -> Result<Option<(Held, L)>> {
     let key = lock_key(dir);
     if HELD.with(|h| h.borrow().contains(&key)) {
-        return f();
+        return Ok(None);
     }
-    let _turn = MEMORY_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = acquire(dir)?;
     HELD.with(|h| h.borrow_mut().push(key.clone()));
-    let r = f();
-    HELD.with(|h| {
-        let mut h = h.borrow_mut();
-        if let Some(i) = h.iter().rposition(|d| *d == key) {
-            h.remove(i);
-        }
-    });
-    r
+    Ok(Some((Held(key), lock)))
+}
+
+fn in_memory<T>(dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _held = take_lock(dir, |_| Ok(MEMORY_TURN.lock().unwrap_or_else(|e| e.into_inner())))?;
+    f()
 }
 
 /// Run `f` holding `store.lock` in `dir` (a lock across processes, released when `f` returns).
 /// Nested on the same thread it runs `f` under the lock already held. prefs.json, next to
 /// sites.json, takes the same lock for its read-modify-write.
 pub fn locked<T>(dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    let key = lock_key(dir);
-    if HELD.with(|h| h.borrow().contains(&key)) {
-        return f();
-    }
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
-    lock.lock()?;
-    struct Held(PathBuf);
-    impl Drop for Held {
-        fn drop(&mut self) {
-            HELD.with(|h| {
-                let mut h = h.borrow_mut();
-                if let Some(i) = h.iter().rposition(|d| *d == self.0) {
-                    h.remove(i);
-                }
-            });
-        }
-    }
-    HELD.with(|h| h.borrow_mut().push(key.clone()));
-    let _held = Held(key); // dropped before `lock`, which unlocks
+    let _held = take_lock(dir, |dir| {
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
+        lock.lock()?;
+        Ok(lock)
+    })?;
     f()
 }
 

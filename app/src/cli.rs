@@ -105,9 +105,15 @@ const SITES_LIMIT_MAX: u64 = 10_000;
 /// this PC (core's word).
 use core::PROFILE_OFF_PC;
 
+// Share the allocation code across the command line's many literal field names.
+#[inline(never)]
+pub(crate) fn field_name(key: &str) -> String {
+    key.to_owned()
+}
+
 /// An object in the order written.
 macro_rules! obj {
-    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
+    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($crate::cli::field_name($k), J::from($v))),*]) };
 }
 pub(crate) use obj;
 
