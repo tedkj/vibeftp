@@ -1927,7 +1927,8 @@ fn recover_kept(job: &Job, b: &mut Batch, k: usize, now: Option<&Entry>, prefix:
             let mut file = guard::open_at(kept.held(), OsStr::new(&i.kept)).ok()?;
             hash_file(&mut file, f.size)
         };
-        let matches = sent || f.size > 0 && (
+        // An empty file has nothing to lose: the server cleared it and the first byte never came.
+        let matches = sent || f.size == 0 || (
             i.state != "replacing" && f.size < i.old_size && partial().as_ref() == Some(&hash)
             || applying && f.size < i.size && prefix(f.size).as_ref() == Some(&hash)
         );
