@@ -190,6 +190,8 @@ point to the author's own notes, which are not published.
 
 `cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that
 the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
+One advisory is set aside in `.cargo/audit.toml`: RUSTSEC-2026-0724 in `zbus`, a crate for
+Linux desktops that is not part of the Windows app.
 
 ### Building the installer
 
