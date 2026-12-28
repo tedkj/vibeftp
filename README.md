@@ -152,7 +152,7 @@ those yourself to remove everything. A `VibeFTP-data` folder beside the exe stay
 uninstaller says where it is.
 
 There is a portable copy too, `VibeFTP_<version>_x64-portable.zip`, on the same release page: the
-same two signed exes with a file named `portable` beside them, and no installer. Unzip it anywhere
+same two signed exes with a file named `portable` beside them, and no installer. Unzip it to a folder of your own
 and start `VibeFTP.exe`; it keeps what it saves in `VibeFTP-data` next to the exe. Its SHA-256 is
 in `SHA256SUMS.txt` as well.
 
